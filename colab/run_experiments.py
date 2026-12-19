@@ -66,7 +66,7 @@ ENVS = {
     # Huginn remote code, Ouro remote code (card: transformers<4.56, recommends 4.54.1) and CODI-GPT2.
     "tf4": ["transformers==4.54.1", "huggingface_hub>=0.34,<1.0", "tokenizers>=0.21,<0.22"],
     # Dory is native in transformers >= 5.26 (v5.24/5.25 had a different last_loop implementation).
-    "tf5": ["transformers>=5.26,<6", "huggingface_hub>=1.0,<2", "tokenizers>=0.22,<1"],
+    "tf5": ["transformers>=5.26,<6", "huggingface_hub>=1.0,<3", "tokenizers>=0.22,<1"],
     "mock": [],
 }
 
@@ -3545,6 +3545,11 @@ def ensure_env(name: str, env_root: Path, no_install: bool) -> dict:
         elif v:
             pkg = v.group(1)
             LOG.info(f"env {name}: installing required version {pkg}")
+            # pip --target leaves the old *.dist-info behind, which then still reports the old version
+            dist = re.split(r"[<>=!~;\[ ]", pkg)[0].lower().replace("-", "_")
+            for d in target.glob("*.dist-info"):
+                if d.name.lower().startswith(dist + "-"):  # dist-info dirs are named <normalized_name>-<version>
+                    shutil.rmtree(d, ignore_errors=True)
         else:
             raise RuntimeError(f"env {name} import probe failed:\n{r.stderr[-3000:]}")
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--upgrade", "--target", str(target), pkg],
