@@ -142,7 +142,7 @@ def setup_logging(path: Path | None, tag: str = "") -> None:
 
 def jdump(obj, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")  # per-process: parallel orchestrators share --out
     with open(tmp, "w") as f:
         json.dump(obj, f, indent=2, default=_json_default)
     os.replace(tmp, path)
@@ -3628,6 +3628,13 @@ def analyze_profile(out: Path, profile: str, models: list[str], orch: dict) -> P
     return rp
 
 
+def save_orch(orch: dict, path: Path) -> None:
+    """Merge run records already on disk so parallel orchestrators sharing --out keep each other's entries."""
+    disk = jload(path, {}) or {}
+    orch["runs"] = {**(disk.get("runs") or {}), **orch.get("runs", {})}
+    jdump(orch, path)
+
+
 def orchestrate(args) -> None:
     out = Path(args.out) if args.out else default_out()
     out.mkdir(parents=True, exist_ok=True)
@@ -3644,7 +3651,7 @@ def orchestrate(args) -> None:
     models = args.models or (["mock"] if not gpu else DEFAULT_MODELS)
     if not gpu and any(m not in ("mock", "codi") for m in models):
         LOG.warning("No CUDA GPU detected: Huginn/Ouro/Dory need a GPU. Use Runtime > Change runtime type > GPU.")
-    jdump(orch, out / "orchestrator_status.json")
+    save_orch(orch, out / "orchestrator_status.json")
 
     LOG.info("preparing datasets")
     info = jload(out / "data" / "data_info.json", {})
@@ -3655,7 +3662,7 @@ def orchestrate(args) -> None:
     ut = run_unit_tests(out)
     orch["unit_tests"] = ut
     LOG.info(f"geometry unit tests: {'PASS' if ut['all_passed'] else 'FAIL'} {ut['checks']}")
-    jdump(orch, out / "orchestrator_status.json")
+    save_orch(orch, out / "orchestrator_status.json")
 
     profiles = ([] if args.skip_smoke else ["smoke"]) + ([args.profile] if args.profile != "smoke" else [])
     smoke_ok = {}
@@ -3665,7 +3672,7 @@ def orchestrate(args) -> None:
         except Exception as e:  # noqa: BLE001
             LOG.error(f"environment for {m} failed: {e}")
             orch["runs"][f"{m}/env"] = dict(ok=False, error=str(e)[:2000])
-            jdump(orch, out / "orchestrator_status.json")
+            save_orch(orch, out / "orchestrator_status.json")
             continue
         for prof in profiles:
             if prof != "smoke" and not args.skip_smoke and not smoke_ok.get(m, False) and not args.continue_on_smoke_failure:
@@ -3683,13 +3690,13 @@ def orchestrate(args) -> None:
             orch["runs"][f"{m}/{prof}"] = dict(ok=rc == 0, exit_code=rc, minutes=round((time.time() - t0) / 60, 1))
             if prof == "smoke":
                 smoke_ok[m] = rc == 0
-            jdump(orch, out / "orchestrator_status.json")
+            save_orch(orch, out / "orchestrator_status.json")
             # analysis after every worker so partial results are always inspectable
             with contextlib.suppress(Exception):
                 analyze_profile(out, prof, models, orch)
     for prof in profiles:
         analyze_profile(out, prof, models, orch)
-    jdump(orch, out / "orchestrator_status.json")
+    save_orch(orch, out / "orchestrator_status.json")
     if not args.no_zip:
         stamp = time.strftime("%Y%m%d_%H%M")
         dest = Path(args.zip_path) if args.zip_path else out.parent / f"latent_accel_outputs_{stamp}.zip"
