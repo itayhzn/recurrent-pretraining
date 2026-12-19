@@ -66,7 +66,7 @@ ENVS = {
     # Huginn remote code, Ouro remote code (card: transformers<4.56, recommends 4.54.1) and CODI-GPT2.
     "tf4": ["transformers==4.54.1", "huggingface_hub>=0.34,<1.0", "tokenizers>=0.21,<0.22"],
     # Dory is native in transformers >= 5.26 (v5.24/5.25 had a different last_loop implementation).
-    "tf5": ["transformers>=5.26,<6", "huggingface_hub>=1.0,<2", "tokenizers>=0.22"],
+    "tf5": ["transformers>=5.26,<6", "huggingface_hub>=1.0,<2", "tokenizers>=0.22,<1"],
     "mock": [],
 }
 
@@ -3536,12 +3536,19 @@ def ensure_env(name: str, env_root: Path, no_install: bool) -> dict:
             marker.write_text(r.stdout)
             return envv
         m = re.search(r"No module named '([\w\.]+)'", r.stderr)
-        if not m:
+        # transformers' own pin check, e.g. "tokenizers>=0.23.1,<0.24.0 is required ... but found tokenizers==1.0.0"
+        v = re.search(r"ImportError: (\S+) is required for a normal functioning of this module", r.stderr)
+        if m:
+            mod = m.group(1).split(".")[0]
+            pkg = MODULE_TO_PKG.get(mod, mod.replace("_", "-"))
+            LOG.info(f"env {name}: adding missing dependency {pkg}")
+        elif v:
+            pkg = v.group(1)
+            LOG.info(f"env {name}: installing required version {pkg}")
+        else:
             raise RuntimeError(f"env {name} import probe failed:\n{r.stderr[-3000:]}")
-        mod = m.group(1).split(".")[0]
-        pkg = MODULE_TO_PKG.get(mod, mod.replace("_", "-"))
-        LOG.info(f"env {name}: adding missing dependency {pkg}")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target", str(target), pkg], check=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--upgrade", "--target", str(target), pkg],
+                       check=True)
     raise RuntimeError(f"env {name}: could not resolve dependencies")
 
 
@@ -3669,6 +3676,7 @@ def orchestrate(args) -> None:
     for m in models:
         try:
             envv = ensure_env(MODELS[m]["env"], env_root, args.no_install)
+            orch["runs"][f"{m}/env"] = dict(ok=True)  # overrides a failure recorded by an earlier attempt
         except Exception as e:  # noqa: BLE001
             LOG.error(f"environment for {m} failed: {e}")
             orch["runs"][f"{m}/env"] = dict(ok=False, error=str(e)[:2000])
