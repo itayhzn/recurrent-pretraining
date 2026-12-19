@@ -1241,6 +1241,10 @@ class DoryAdapter(DepthAdapter):
         self.info.update(repo=MODELS["dory"]["repo"], snapshot=path, commit=Path(path).name)
         self.tok = AutoTokenizer.from_pretrained(path)
         self.device, self.dtype = _device_dtype()
+        # transformers >= 5.27 defaults to hub kernels (needs the `kernels` package and downloads compiled kernels);
+        # use the plain PyTorch path for reproducibility.
+        os.environ.setdefault("USE_HUB_KERNELS", "NO")
+        self.info.update(use_hub_kernels=os.environ["USE_HUB_KERNELS"])
         self.model = AutoModelForCausalLM.from_pretrained(path, dtype=self.dtype).to(self.device).eval()
         c = self.model.config
         self.a, self.r = c.n_input_layers, c.n_recurrent_layers
