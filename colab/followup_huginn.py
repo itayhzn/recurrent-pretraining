@@ -135,6 +135,9 @@ def get_adapter(args):
     if hasattr(ad, "model"):
         for p in ad.model.parameters():
             p.requires_grad_(False)
+        if getattr(args, "fp32", False):  # same weights, arithmetic in single precision (control for rounding noise)
+            ad.model.float()
+            ad.dtype = torch.float32
     log(f"loaded {args.model} in {time.time() - t0:.0f}s on {ad.device} ({ad.dtype})",
         torch.cuda.get_device_name(0) if torch.cuda.is_available() else "")
     return ad
@@ -431,7 +434,9 @@ def exp_q15(args):
                 conds["comp_exact"] = tgt - proj(tgt - ht)  # exact outside the subspace, persistence inside
                 e0 = (ht - tgt).norm().item()
                 for cname, inj in conds.items():
-                    for mode in ("inject", "skip"):
+                    if args.conds and cname not in args.conds:
+                        continue
+                    for mode in args.modes:
                         if mode == "skip" and cname not in skip_conds:
                             continue
                         if mode == "inject":  # the k loops are executed (exact cache), then the state is replaced
@@ -458,6 +463,68 @@ def exp_q15(args):
         st.example_done(ex["id"], flush_every=4)
         if n_done % 5 == 0:
             log(f"q15 {n_done + 1}/{len(exs)}")
+    st.finish({})
+
+
+# ======================================================================================================================
+# noise: how far does a small change of one state move the final state and the answer? (rounding-noise floor)
+# ======================================================================================================================
+
+def exp_noise(args):
+    import torch
+
+    ad = get_adapter(args)
+    T = T_of(args)
+    st = stage_dir(args, "noise")
+    exs = shard([e for e in bench_prompts(args, args.bench, args.n) if e["split"] == "test"], args)
+    anchors = sorted({T // 4, T // 2, 3 * T // 4})
+    scales = [1e-3, 1e-2, 1e-1, 1.0]
+    for n_done, ex in enumerate(exs):
+        if ex["id"] in st.done_ids:
+            continue
+        ids = ad.prompt_ids(ex, "direct")
+        seed = rx.example_seed(ex["id"])
+        ref = rx.generate(ad, ids, T, seed, 12, capture_prefill=True, stop_fn=ad.answer_complete, keep_logits=16)
+        H = ref["prefill_states"]
+        hT = H[T].float()
+        ref_pred, ref_ok = rx._score(ex, ref["text"])
+        step_rel = [((H[i + 1].float() - H[i].float()).norm() / hT.norm()).item() for i in range(T)]
+        step_rel_last = [((H[i + 1][..., -1, :] - H[i][..., -1, :]).float().norm() / hT[..., -1, :].norm()).item() for i in range(T)]
+        rows = []
+        for t in anchors:
+            tgt, ht = H[t + 1].float(), H[t].float()
+            e0 = (ht - tgt).norm().item()
+            conds = {"exact": tgt.clone(), "persistence": ht.clone()}
+            one = tgt.clone()  # the smallest change: one coordinate of the last position moves by about one unit in the last place
+            x = one[..., -1, 0]
+            one[..., -1, 0] = torch.nextafter(x, torch.full_like(x, float("inf"))) if ad.dtype == torch.float32 else x * (1 + 2.0 ** -7)
+            conds["one_coordinate"] = one
+            for sc in scales:
+                gen = torch.Generator(device=tgt.device).manual_seed(seed % (2**31) + 31 * t + int(1e4 * sc))
+                noise = torch.randn(tgt.shape, generator=gen, device=tgt.device)
+                conds[f"random_{sc:g}"] = tgt + noise / noise.norm() * (sc * e0)
+            for cname, inj in conds.items():
+                ctrl = (lambda inj_=inj, tt=t + 1: (lambda ph, i: rx.InjectAt(tt, lambda s: inj_) if ph == "prefill" else None))()
+                g = rx.generate(ad, ids, T, seed, 12, controller_fn=ctrl, capture_prefill=True, stop_fn=ad.answer_complete, keep_logits=16)
+                pred, _ = rx._score(ex, g["text"])
+                Hg = g["prefill_states"]
+                curve = [((Hg[i].float() - H[i].float()).norm() / hT.norm()).item() for i in range(T + 1)]
+                r = dict(example_id=ex["id"], split=ex["split"], T=T, t=t, condition=cname, persist_err_rel=e0 / hT.norm().item(),
+                         inj_err_rel=curve[t + 1], final_dist_rel=curve[T],
+                         final_dist_last=((Hg[T][..., -1, :].float() - hT[..., -1, :]).norm() / hT[..., -1, :].norm()).item(),
+                         dist_curve=json.dumps([round(c, 6) for c in curve]),
+                         answer_flip=int(not rx.num_equal(pred, ref_pred) if ref_pred is not None else pred is not None),
+                         text_changed=int(g["text"] != ref["text"]), dtype=str(ad.dtype))
+                r.update(rx.readout_compare(ref, g))
+                rows.append(r)
+                del Hg
+        st.add("runs", rows)
+        st.add("prompts", [dict(example_id=ex["id"], split=ex["split"], dtype=str(ad.dtype), correct_ref=ref_ok,
+                                step_rel=json.dumps([round(c, 6) for c in step_rel]),
+                                step_rel_last=json.dumps([round(c, 6) for c in step_rel_last]))])
+        st.example_done(ex["id"], flush_every=4)
+        if n_done % 5 == 0:
+            log(f"noise {n_done + 1}/{len(exs)}")
     st.finish({})
 
 
@@ -783,7 +850,7 @@ def exp_q21(args):
 
 # ======================================================================================================================
 
-EXPS = dict(cap=exp_cap, q15=exp_q15, q16cl=exp_q16cl, q25=exp_q25, q21=exp_q21)
+EXPS = dict(cap=exp_cap, q15=exp_q15, q16cl=exp_q16cl, q25=exp_q25, q21=exp_q21, noise=exp_noise)
 
 
 def build_parser():
@@ -808,6 +875,9 @@ def build_parser():
     ap.add_argument("--probes", type=int, default=4)
     ap.add_argument("--chunk", type=int, default=1024)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--fp32", action="store_true", help="same weights, single-precision arithmetic (control for rounding noise)")
+    ap.add_argument("--conds", nargs="*", default=[], help="q15: only these conditions")
+    ap.add_argument("--modes", nargs="*", default=["inject", "skip"], help="q15: inject and/or skip")
     ap.add_argument("--force", action="store_true")
     return ap
 
