@@ -553,6 +553,9 @@ def parse_config(c):
 def exp_q23eval(args):
     import torch
 
+    done = Path(args.lora).parent / "DONE"
+    while args.wait and not done.exists():  # queued behind a training run that is still going
+        time.sleep(30)
     ad = fh.get_adapter(args)
     T = args.T or fh.T_of(args)
     mods = install_lora(ad, args.rank, args.rank)
@@ -633,6 +636,7 @@ def build_parser():
     ap.add_argument("--n-local", type=int, default=6)
     ap.add_argument("--lora", default=None)
     ap.add_argument("--configs", nargs="*", default=[])
+    ap.add_argument("--wait", action="store_true", help="q23eval: wait until the training run has written DONE")
     return ap
 
 
