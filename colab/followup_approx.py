@@ -245,6 +245,7 @@ def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0, r
         def __init__(self):
             super().__init__()
             self.arch, self.hist, self.T = arch, hist, T
+            self.final_only, self.max_end = False, T  # set from the training configuration when a checkpoint is loaded
             self.t_set = sorted(t_set) if t_set else None
             self.register_buffer("scale", torch.ones(T + 1, T + 1))  # rms of h_{t+k} - h_t over rms of h_t
             n_in = d * (2 + hist)
@@ -281,7 +282,7 @@ def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0, r
         def supports(self, t, k):
             if self.arch == "lin":
                 return t in self.t_set and t + k == self.T
-            return True
+            return t + k <= self.max_end and (not self.final_only or t + k == self.T)
 
         def forward(self, h, e, vs, t, k, freqs=None, cache=None):
             """h: state at loop t, e: injected embedding, both [N, S, d] in float32; vs: the last `hist` steps, newest
@@ -670,6 +671,8 @@ def load_jump(ad, T, spec):
     M = make_jump(ad, T, cfg["arch"], cfg["hist"], cfg["width"], cfg["depth"], cfg["t_set"], cfg["blk_src"])
     w = p / "model.pt" if (p / "model.pt").exists() else Path(rx.jload(p / "local.json")["path"])
     M.load_state_dict(torch.load(w, map_location="cpu"))
+    M.final_only = cfg.get("mode") == "final"  # trained only to jump to the end
+    M.max_end = T - int(cfg.get("roll") or 0)  # trained with real loops after the jump: it never lands past T - roll
     return cfg["tag"], M.to(ad.device).eval()
 
 
