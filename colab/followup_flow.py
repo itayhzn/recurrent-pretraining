@@ -5,6 +5,7 @@ Flow matching on the whole loop of a recurrent-depth model. Same conventions as 
     python followup_flow.py --exp check --model ouro14 --model-path DIR ...            # adapter and cache fidelity
     python followup_flow.py --exp flow --model huginn --tag hug_fm_x --mode fm --loss x ...
     python followup_flow.py --exp floweval --model huginn --ckpts OUT/flow_hug_fm_x --bench gsm8k --protocol direct ...
+    python followup_flow.py --exp seeds --model huginn --bench gsm8k --protocol cot ...   # dependence on the start state
 
 The frozen model runs its full budget of T loops from the start state h_start (random noise for Huginn and for the
 retrofitted Llama, the token embeddings for Ouro) to the final state h_end. The student is a copy of the model's own
@@ -606,6 +607,8 @@ def load_student(ad, spec):
 
 
 def exp_floweval(args):
+    while args.wait and not all((Path(s) / "DONE").exists() for s in args.ckpts):
+        time.sleep(30)  # queued behind the training runs: start when all of them have finished
     ad = get_adapter(args)
     T = args.T or ad.T
     students = {}
@@ -660,6 +663,53 @@ def exp_floweval(args):
     st.finish({})
 
 
+def exp_seeds(args):
+    """The frozen model under several start states: how far apart the final states and the answers are, and whether a
+    majority vote over start states is more accurate than one run. (For Ouro the start state is fixed: nothing to do.)"""
+    ad = get_adapter(args)
+    T = args.T or ad.T
+    proto, bench = args.protocol, args.bench
+    st = fh.stage_dir(args, f"seeds_{bench}_{proto}")
+    exs = fh.shard(fa.test_set(args, bench, args.n), args)
+    opts = fa.option_ids(ad) if proto == "mcq" else None
+    for n_done, ex in enumerate(exs):
+        if ex["id"] in st.done_ids:
+            continue
+        kind = ex.get("kind", "num")
+        ids = prompt_ids(ad, ex, proto)
+        if proto == "mcq":
+            max_new, stop = 0, None
+        elif proto == "direct":
+            max_new, stop = (12, ad.answer_complete) if kind == "num" else (args.max_new_direct, fa.stop_short)
+        else:
+            max_new, stop = args.max_new, (None if ad.chat else stop_cot_base)
+        rows, h_ref, lp_ref = [], None, None
+        for j in range(args.n_seeds):
+            seed = rx.example_seed(ex["id"]) + 7919 * j
+            with torch.no_grad():
+                ctx = ad.encode(torch.tensor([ids], device=ad.device), None, 0)
+                h0 = ad.init_state(ctx, seed, 0)
+                hT, _ = teacher_states(ad, ctx, h0, T)
+            g = gen(ad, None, "t", T, ids, seed, max_new, stop)
+            text = g["text"] if ad.chat else g["text"].split("Question:")[0]
+            key, ok = fa.score2(ex, text, proto, g["first_lp"], opts)
+            if j == 0:
+                h_ref, lp_ref = hT, g["first_lp"]
+            lp = g["first_lp"]
+            rows.append(dict(example_id=ex["id"], bench=bench, protocol=proto, seed_idx=j, pred=key, correct=ok,
+                             n_tokens=len(g["tokens"]), text=g["text"],
+                             start_rel=float(h0.norm() / hT.norm()),
+                             end_rel_diff=float((hT - h_ref).norm() / h_ref.norm()),
+                             end_rel_diff_last=float((hT[:, -1] - h_ref[:, -1]).norm() / h_ref[:, -1].norm()),
+                             kl_first=float((lp_ref.exp() * (lp_ref - lp)).sum()),
+                             top1_first=int(lp.argmax() == lp_ref.argmax())))
+        st.add("runs", rows)
+        st.example_done(ex["id"], flush_every=2)
+        if n_done % 5 == 0:
+            log(f"seeds[{bench}/{proto}] {n_done + 1}/{len(exs)}")
+    st.finish({})
+
+
 def build_parser():
     ap = fa.build_parser()
     for a in ap._actions:
@@ -674,8 +724,9 @@ def build_parser():
     ap.add_argument("--s-max", type=float, default=0.97)
     ap.add_argument("--p-zero", type=float, default=0.2, help="share of line samples taken at the start state")
     ap.add_argument("--ks", type=int, nargs="*", default=[], help="numbers of student steps (default: 1 2 4 8 16)")
+    ap.add_argument("--n-seeds", type=int, default=5)
     return ap
 
 
 if __name__ == "__main__":
-    fh.main(extra_exps=dict(check=exp_check, flow=exp_flow, floweval=exp_floweval), parser=build_parser())
+    fh.main(extra_exps=dict(check=exp_check, flow=exp_flow, floweval=exp_floweval, seeds=exp_seeds), parser=build_parser())
