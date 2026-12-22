@@ -28,7 +28,6 @@ import random
 import re
 import shutil
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -474,20 +473,16 @@ def exp_apx(args):
     opt = torch.optim.AdamW(groups, lr=lr, weight_decay=0.0 if args.arch in ("ext", "blk") else 0.01)
     B = 1 if ad.name != "huginn" else args.batch
     hist, elapsed0, step, best = [], 0.0, 0, float("inf")
-    last = out_dir / "model_last.pt"
-    loc = Path(os.environ.get("TMPDIR", "/tmp")) / f"apx_ckpt_{args.tag}"
+    # Checkpoints stay on the node (the shared disk is slow and has a tight quota). Only small files go to out_dir.
+    loc = Path(args.ckpt_dir or os.environ.get("TMPDIR", "/tmp")) / f"apx_ckpt_{args.tag}"
     loc.mkdir(parents=True, exist_ok=True)
-    pub = None
-    if last.exists() and (out_dir / "history.json").exists() and not args.force:  # resume after a preemption
-        model.load_state_dict(torch.load(last, map_location=ad.device))
-        hj = rx.jload(out_dir / "history.json")
+    last = loc / "model_last.pt"
+    if last.exists() and (loc / "history.json").exists() and (loc / "model.pt").exists() and not args.force:
+        model.load_state_dict(torch.load(last, map_location=ad.device))  # resume on the same node
+        hj = rx.jload(loc / "history.json")
         hist = hj["history"]
         elapsed0, step = hist[-1]["minutes"] * 60, hist[-1]["step"]
         best = min(h["score"] for h in hist)
-        if (out_dir / "model.pt").exists():
-            shutil.copyfile(out_dir / "model.pt", loc / "model.pt")
-        else:
-            best = float("inf")
         log(f"apx[{args.tag}] resumed at {elapsed0 / 60:.1f} min, step {step}")
     else:
         calibrate_scale(ad, model, sources, rng, T, B, args.max_len)
@@ -511,18 +506,9 @@ def exp_apx(args):
             if mon["score"] < best or not (loc / "model.pt").exists():
                 best = min(best, mon["score"])
                 torch.save(sd, loc / "model.pt")
-            if pub is None or not pub.is_alive():  # at most one copy to the shared disk in flight
-                torch.save(sd, loc / "model_last.pt")
-                shutil.copyfile(loc / "model_last.pt", loc / "model_last.pub")
-
-                snap = list(hist)
-
-                def _both(snap=snap):
-                    if _publish(loc / "model_last.pub", last):
-                        rx.jdump(dict(history=snap, params=n_par), out_dir / "history.json")
-
-                pub = threading.Thread(target=_both, daemon=True)
-                pub.start()
+            torch.save(sd, last)
+            rx.jdump(dict(history=hist, params=n_par), loc / "history.json")
+            rx.jdump(dict(history=hist, params=n_par), out_dir / "history.json")
             next_eval += 1.0 / args.n_evals
             if frac >= 1:
                 break
@@ -574,12 +560,11 @@ def exp_apx(args):
                 log(f"apx[{args.tag}] step {step} " + " ".join(f"{k_}={v:.4f}" for k_, v in stats.items())
                     + f" lr={opt.param_groups[0]['lr']:.2e} {(time.time() - t_start - elapsed0) / max(1, step):.2f}s/step")
         del X
-    if pub is not None:
-        pub.join()
-    rx.jdump(dict(history=hist, params=n_par), out_dir / "history.json")
-    if not _publish(loc / "model.pt", out_dir / "model.pt"):
-        raise RuntimeError("could not publish the best checkpoint")
-    shutil.rmtree(loc, ignore_errors=True)
+    last.unlink(missing_ok=True)
+    if args.publish:
+        if not _publish(loc / "model.pt", out_dir / "model.pt"):
+            raise RuntimeError("could not publish the best checkpoint")
+    rx.jdump(dict(host=os.uname().nodename, path=str(loc / "model.pt")), out_dir / "local.json")
     log(f"apx[{args.tag}] best score {best:.4f} after {step} steps")
     (out_dir / "DONE").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -683,7 +668,8 @@ def load_jump(ad, T, spec):
     p = Path(spec)
     cfg = rx.jload(p / "config.json")
     M = make_jump(ad, T, cfg["arch"], cfg["hist"], cfg["width"], cfg["depth"], cfg["t_set"], cfg["blk_src"])
-    M.load_state_dict(torch.load(p / ("model.pt" if (p / "model.pt").exists() else "model_last.pt"), map_location="cpu"))
+    w = p / "model.pt" if (p / "model.pt").exists() else Path(rx.jload(p / "local.json")["path"])
+    M.load_state_dict(torch.load(w, map_location="cpu"))
     return cfg["tag"], M.to(ad.device).eval()
 
 
@@ -785,6 +771,8 @@ def build_parser():
     ap.add_argument("--n-out", type=int, default=4, help="samples per step that get the output and roll-out terms")
     ap.add_argument("--lr-apx", type=float, default=None)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--ckpt-dir", default=None, help="node-local directory for checkpoints (default: TMPDIR)")
+    ap.add_argument("--publish", action="store_true", help="also copy the best checkpoint to the output directory")
     ap.add_argument("--ckpts", nargs="*", default=[])
     ap.add_argument("--scheds", nargs="*", default=[])
     ap.add_argument("--lora-budgets", type=int, nargs="*", default=[8, 16])
