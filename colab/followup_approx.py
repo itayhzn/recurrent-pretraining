@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import random
 import re
+import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -222,7 +225,7 @@ def _rms(x):
     return x.pow(2).mean(-1, keepdim=True).sqrt() + 1e-8
 
 
-def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0):
+def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0, raw=False):
     import torch
     from torch import nn
 
@@ -268,6 +271,9 @@ def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0):
                 self.block = copy.deepcopy(tr.core_block[blk_src]).float()
                 self.cond = nn.Embedding(nc, d)
                 nn.init.zeros_(self.cond.weight)
+                self.out = nn.Linear(d, d)  # the block output is not in the format of a state; start from h_t
+                nn.init.zeros_(self.out.weight)
+                nn.init.zeros_(self.out.bias)
                 for p in self.parameters():
                     p.requires_grad_(True)
             else:
@@ -285,7 +291,10 @@ def make_jump(ad, T, arch, hist=0, width=2048, depth=3, t_set=None, blk_src=0):
             if self.arch == "blk":
                 x = self.adapter(torch.cat([h, e], -1)) + self.cond(c)[:, None, :]
                 idx = torch.tensor(1000 + int(t[0]), dtype=torch.long)  # own cache entries, one set per anchor loop
-                return self.block(x, freqs, idx, None, cache)
+                y = self.block(x, freqs, idx, None, cache)
+                if raw:  # untrained control: the output of the first layer of the transition, taken as the state
+                    return y
+                return h + self.out(y) * (self.scale[t, k][:, None, None] * _rms(h))
             sc = self.scale[t, k][:, None, None] * _rms(h)
             if self.arch == "ext":
                 b = self.b[c]
@@ -425,6 +434,20 @@ def monitor(ad, model, val, T):
     return out
 
 
+def _publish(src, dst, tries=6):
+    """Copy a checkpoint from the node to the shared disk (slow, and it fails now and then), atomically."""
+    for i in range(tries):
+        try:
+            part = dst.with_name(dst.name + ".part")
+            shutil.copyfile(src, part)
+            os.replace(part, dst)
+            return True
+        except OSError as e:
+            log(f"publish {dst.name}: {e!r} (try {i + 1})")
+            time.sleep(20)
+    return False
+
+
 def exp_apx(args):
     import torch
 
@@ -446,18 +469,25 @@ def exp_apx(args):
     lr = args.lr_apx or dict(mlp=3e-4, lin=3e-4, ext=1e-2, blk=4e-5)[args.arch]
     groups = [dict(params=params, mult=1.0)]
     if args.arch == "blk":  # the copied weights move slowly, the new conditioning embedding starts at zero
-        cond = list(model.cond.parameters())
-        groups = [dict(params=[p for p in params if all(p is not c for c in cond)], mult=1.0), dict(params=cond, mult=25.0)]
+        new = list(model.cond.parameters()) + list(model.out.parameters())
+        groups = [dict(params=[p for p in params if all(p is not c for c in new)], mult=1.0), dict(params=new, mult=10.0)]
     opt = torch.optim.AdamW(groups, lr=lr, weight_decay=0.0 if args.arch in ("ext", "blk") else 0.01)
     B = 1 if ad.name != "huginn" else args.batch
     hist, elapsed0, step, best = [], 0.0, 0, float("inf")
     last = out_dir / "model_last.pt"
+    loc = Path(os.environ.get("TMPDIR", "/tmp")) / f"apx_ckpt_{args.tag}"
+    loc.mkdir(parents=True, exist_ok=True)
+    pub = None
     if last.exists() and (out_dir / "history.json").exists() and not args.force:  # resume after a preemption
         model.load_state_dict(torch.load(last, map_location=ad.device))
         hj = rx.jload(out_dir / "history.json")
         hist = hj["history"]
         elapsed0, step = hist[-1]["minutes"] * 60, hist[-1]["step"]
         best = min(h["score"] for h in hist)
+        if (out_dir / "model.pt").exists():
+            shutil.copyfile(out_dir / "model.pt", loc / "model.pt")
+        else:
+            best = float("inf")
         log(f"apx[{args.tag}] resumed at {elapsed0 / 60:.1f} min, step {step}")
     else:
         calibrate_scale(ad, model, sources, rng, T, B, args.max_len)
@@ -478,11 +508,21 @@ def exp_apx(args):
                 f"{k_}: rho {mon[k_]['rho']:.3f}/{mon[k_]['rho_last']:.3f} kl {mon[k_]['kl_jump']:.4f} vs "
                 f"{mon[k_]['kl_trunc']:.4f} top1 {mon[k_]['top1_jump']:.2f} vs {mon[k_]['top1_trunc']:.2f}" for k_ in keys))
             sd = {k_: v.detach().cpu() for k_, v in model.state_dict().items()}
-            torch.save(sd, last)
-            if mon["score"] < best:
-                best = mon["score"]
-                torch.save(sd, out_dir / "model.pt")
-            rx.jdump(dict(history=hist, params=n_par), out_dir / "history.json")
+            if mon["score"] < best or not (loc / "model.pt").exists():
+                best = min(best, mon["score"])
+                torch.save(sd, loc / "model.pt")
+            if pub is None or not pub.is_alive():  # at most one copy to the shared disk in flight
+                torch.save(sd, loc / "model_last.pt")
+                shutil.copyfile(loc / "model_last.pt", loc / "model_last.pub")
+
+                snap = list(hist)
+
+                def _both(snap=snap):
+                    if _publish(loc / "model_last.pub", last):
+                        rx.jdump(dict(history=snap, params=n_par), out_dir / "history.json")
+
+                pub = threading.Thread(target=_both, daemon=True)
+                pub.start()
             next_eval += 1.0 / args.n_evals
             if frac >= 1:
                 break
@@ -534,6 +574,12 @@ def exp_apx(args):
                 log(f"apx[{args.tag}] step {step} " + " ".join(f"{k_}={v:.4f}" for k_, v in stats.items())
                     + f" lr={opt.param_groups[0]['lr']:.2e} {(time.time() - t_start - elapsed0) / max(1, step):.2f}s/step")
         del X
+    if pub is not None:
+        pub.join()
+    rx.jdump(dict(history=hist, params=n_par), out_dir / "history.json")
+    if not _publish(loc / "model.pt", out_dir / "model.pt"):
+        raise RuntimeError("could not publish the best checkpoint")
+    shutil.rmtree(loc, ignore_errors=True)
     log(f"apx[{args.tag}] best score {best:.4f} after {step} steps")
     (out_dir / "DONE").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -632,7 +678,7 @@ def load_jump(ad, T, spec):
     import torch
 
     if spec.startswith("init:blk"):
-        M = make_jump(ad, T, "blk", blk_src=int(spec[8:])).to(ad.device).eval()
+        M = make_jump(ad, T, "blk", blk_src=int(spec[8:]), raw=True).to(ad.device).eval()
         return spec.replace(":", "_"), M
     p = Path(spec)
     cfg = rx.jload(p / "config.json")
@@ -736,7 +782,7 @@ def build_parser():
     ap.add_argument("--mode", default="multi", choices=["multi", "final"])
     ap.add_argument("--roll", type=int, default=0, help="real loops after the jump during training")
     ap.add_argument("--lam-roll", type=float, default=1.0)
-    ap.add_argument("--n-out", type=int, default=8, help="samples per step that get the output and roll-out terms")
+    ap.add_argument("--n-out", type=int, default=4, help="samples per step that get the output and roll-out terms")
     ap.add_argument("--lr-apx", type=float, default=None)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--ckpts", nargs="*", default=[])
