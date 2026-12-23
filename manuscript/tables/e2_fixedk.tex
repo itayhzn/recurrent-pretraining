@@ -1,0 +1,26 @@
+\begin{tabular}{lrlrrrrrrr}
+\toprule
+Model & $k$ & Label (above calibration median) & Prompts & Anchors & Base (\%) & Depth & Depth + speed & + geometry & $\Delta$AUROC \\
+\midrule
+Huginn & 1 & linear error in units of recent speed & 129 & 3612 & 54.6 & 0.670 [0.649, 0.692] & 0.791 [0.762, 0.823] & 0.995 [0.993, 0.996] & 0.204 [0.172, 0.233] \\
+ & 1 & linear error relative to persistence & 129 & 3612 & 57.5 & 0.536 [0.519, 0.554] & 0.711 [0.670, 0.749] & 0.996 [0.995, 0.998] & 0.285 [0.248, 0.326] \\
+ & 2 & linear error in units of recent speed & 129 & 3483 & 52.0 & 0.789 [0.762, 0.819] & 0.876 [0.851, 0.905] & 0.975 [0.968, 0.980] & 0.098 [0.074, 0.121] \\
+ & 2 & linear error relative to persistence & 129 & 3483 & 57.4 & 0.628 [0.606, 0.651] & 0.718 [0.685, 0.752] & 0.991 [0.988, 0.994] & 0.273 [0.239, 0.307] \\
+\addlinespace
+Ouro & 1 & linear error in units of recent speed & 129 & 129 & 48.1 & 0.500 [0.500, 0.500] & 0.924 [0.873, 0.963] & 0.904 [0.844, 0.949] & -0.020 [-0.040, -0.000] \\
+ & 1 & linear error relative to persistence & 129 & 129 & 49.6 & 0.500 [0.500, 0.500] & 0.661 [0.561, 0.757] & 0.749 [0.656, 0.832] & 0.088 [-0.007, 0.177] \\
+\addlinespace
+Dory & 1 & linear error in units of recent speed & 129 & 129 & 35.7 & 0.500 [0.500, 0.500] & 0.877 [0.800, 0.934] & 0.898 [0.833, 0.945] & 0.020 [0.002, 0.041] \\
+ & 1 & linear error relative to persistence & 129 & 129 & 41.1 & 0.500 [0.500, 0.500] & 0.309 [0.213, 0.406] & 0.632 [0.529, 0.729] & 0.323 [0.160, 0.470] \\
+\addlinespace
+CODI (ProsQA) & 1 & linear error in units of recent speed & 259 & 777 & 52.4 & 0.562 [0.518, 0.601] & 0.795 [0.760, 0.825] & 0.797 [0.762, 0.825] & 0.002 [-0.005, 0.008] \\
+ & 1 & linear error relative to persistence & 259 & 777 & 50.1 & 0.505 [0.467, 0.541] & 0.879 [0.857, 0.899] & 0.879 [0.856, 0.900] & 0.000 [-0.007, 0.008] \\
+ & 2 & linear error in units of recent speed & 259 & 518 & 57.3 & 0.581 [0.538, 0.627] & 0.859 [0.824, 0.894] & 0.858 [0.824, 0.893] & -0.001 [-0.006, 0.005] \\
+ & 2 & linear error relative to persistence & 259 & 518 & 50.8 & 0.502 [0.461, 0.547] & 0.892 [0.863, 0.919] & 0.892 [0.863, 0.919] & -0.000 [-0.008, 0.008] \\
+\addlinespace
+CODI (PrOntoQA) & 1 & linear error in units of recent speed & 407 & 1221 & 53.6 & 0.662 [0.630, 0.693] & 0.788 [0.764, 0.812] & 0.788 [0.764, 0.812] & 0.000 [-0.006, 0.007] \\
+ & 1 & linear error relative to persistence & 407 & 1221 & 48.2 & 0.472 [0.441, 0.499] & 0.871 [0.851, 0.889] & 0.870 [0.850, 0.888] & -0.001 [-0.004, 0.001] \\
+ & 2 & linear error in units of recent speed & 407 & 814 & 50.2 & 0.631 [0.597, 0.670] & 0.931 [0.914, 0.948] & 0.929 [0.913, 0.947] & -0.002 [-0.005, 0.002] \\
+ & 2 & linear error relative to persistence & 407 & 814 & 47.2 & 0.488 [0.455, 0.520] & 0.916 [0.897, 0.936] & 0.915 [0.895, 0.933] & -0.002 [-0.006, 0.002] \\
+\bottomrule
+\end{tabular}

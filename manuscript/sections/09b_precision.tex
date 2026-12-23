@@ -1,0 +1,84 @@
+\section{Experiment 8: A 32-bit control and the rounding floor}\label{sec:floor}
+
+The resolution audit of \cref{sec:resolution} left one question open: whether the small late steps of Huginn are computation or rounding.
+The experiments up to this point also share one property that the audit made suspicious: every state was computed in 16-bit arithmetic, which is the reference configuration of the model.
+This section reruns Huginn with the same weights in 32-bit arithmetic and compares the two.
+The control was run for Huginn only, and \cref{sec:followup} relies on it throughout.
+
+\para{Hypothesis.}
+In 32-bit arithmetic Huginn's steps keep shrinking at an undiminished rate to the end of the budget, and an error written into one state decays under the following transitions.
+In 16-bit arithmetic both approach a floor that is set by rounding and not by the size of the error.
+
+\para{Method.}
+We cast the weights of Huginn to 32-bit floating point and change nothing else: prompts, initial states, and the direct protocol are those of \cref{sec:tasks}.
+Three measurements are taken in both precisions.
+First, we record the trajectory of the prompt pass and compute, for every loop $t$, the size of the step $v_t = h_{t+1} - h_t$ relative to the norm of the final state, the speed ratio $\norm{v_t}/\norm{v_{t-1}}$, and the cosine of the turning angle between $v_t$ and $v_{t-1}$. The state is the concatenation of all prompt positions, as in \cref{sec:predict}.
+The 16-bit trajectories cover \FuCapNBf{} test prompts and the 32-bit trajectories \FuCapNFp{}.
+Second, we repeat the one-step prediction analysis of \cref{sec:family} separately for four bands of anchors (loops 3 to 8, 9 to 16, 17 to 24, and 25 to 31), with weights fitted on the calibration prompts of the same band and precision.
+Third, we perturb one state and follow the consequence.
+On \FuNoiseN{} test prompts we run the prompt pass, replace the state after loop 9, 17, or 25 by a modified state, complete the budget, and decode the answer.
+The modified state is one of the following: the computed state with one coordinate of the last prompt position moved to the adjacent representable number; the computed state plus a random direction whose norm is $0.001$, $0.01$, $0.1$, or $1$ times the length of the preceding step; or the previous state (persistence).
+By \cref{prop:auto}, writing the previous state delays the trajectory by one loop, so that run ends in $h_{T-1}$ whatever the anchor: its final distance is the length of the last step, and its outcome differs between anchors only through the cache entries of the prompt positions, which later tokens attend to.
+We report the distance between the final states of the modified and the unmodified run relative to the norm of the final state, the KL divergence between their distributions over the first answer token, and the percentage of prompts whose answer changes.
+A run in which the state is replaced by itself reproduces the unmodified run exactly in both precisions, which verifies the procedure.
+
+\para{Results.}
+\Cref{tab:noise} gives the perturbation experiment and \cref{fig:precision} the trajectories.
+
+\begin{table}[t]
+\centering
+\caption{A state of Huginn's prompt pass is replaced by a modified state, in 16-bit and in 32-bit arithmetic (\FuNoiseN{} test prompts each). ``Size'' is the median norm of the written error relative to the norm of the final state, in 16-bit arithmetic and after the written state has been rounded to that arithmetic, which is why the smallest sizes are not proportional to the nominal ones. ``Final distance'' is the distance between the final states of the modified and unmodified runs at the last prompt position, in percent of the norm of the final state. KL is the divergence between the two distributions over the first answer token. In 16-bit arithmetic every modification, down to one representable step in one coordinate, ends between \FuFloorMin\% and \FuFloorMax\% away and changes a comparable share of answers. In 32-bit arithmetic the consequence grows with the modification. The persistence run ends in $h_{T-1}$ for every anchor (\cref{prop:auto}), so its final distance and KL do not depend on the anchor.}
+\label{tab:noise}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_noise}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_precision}
+\caption{Huginn's prompt pass in 16-bit and 32-bit arithmetic. (a) Step size relative to the norm of the final state (mean over \FuCapNBf{} and \FuCapNFp{} test prompts, with 95\% intervals). (b) Cosine of the angle between consecutive steps. The dashed line marks 60 degrees. (c) Median distance to the unmodified run after a random error of $0.001$ step lengths is written after loop 9 (solid) or loop 25 (dotted), \FuNoiseN{} prompts. At loop 31 the speed ratio, the length of a step divided by the length of the previous one, is \FuRatioLateBf{} in 16-bit and \FuRatioLateFp{} in 32-bit arithmetic. In 16-bit arithmetic the steps nearly stop shrinking over the last third of the budget, consecutive steps become uncorrelated, and a negligible error grows to the size of a late step. In 32-bit arithmetic the trajectory keeps contracting, straightens, and damps the same error.}
+\label{fig:precision}
+\end{figure}
+
+\emph{Any change reaches the same floor in 16-bit arithmetic.}
+Moving one coordinate by one representable step after loop 17 leaves the final state at the last prompt position \FuOneFinalBf\% of its norm away from the unmodified run and changes \FuOneFlipBf\% of the answers (\cref{tab:noise}).
+A random error a thousandth of a step long ends \FuRandFinalBf\% away and changes \FuRandFlipBf\% of the answers, and a random error as long as a full step ends \FuRandOneFinalBf\% away (\cref{tab:noise}).
+The two written errors differ in size by more than three orders of magnitude (\cref{tab:noise}).
+In 32-bit arithmetic the same one-coordinate change alters \FuOneFlipFp\% of the answers, and persistence, a modification as long as a full step, ends \FuPersFinalFp\% away and changes \FuPersFlipFp\% (\cref{tab:noise}).
+Panel (c) of \cref{fig:precision} shows the mechanism.
+In 32-bit arithmetic the written error shrinks under every later transition.
+In 16-bit arithmetic it grows within a few loops to a level that does not depend on its initial size.
+We read this as follows: each transition rounds every coordinate of the state, and the rounding pattern of a slightly different state is unrelated to that of the original, so two runs that differ at all separate until they are as far apart as two independent sequences of rounding errors.
+
+\emph{The late trajectory in 16-bit arithmetic is that floor.}
+At loop 31 the step is \FuStepLateBf\% of the norm of the final state in 16-bit arithmetic and \FuStepLateFp\% in 32-bit arithmetic (\cref{fig:precision}).
+The speed ratio at that loop is \FuRatioLateBf{} against \FuRatioLateFp{}, and the cosine between consecutive steps is \FuCosLateBf{} against \FuCosLateFp{} (\cref{fig:precision}).
+At loop 12 the two precisions agree, with a cosine of \FuCosTwelveBf{} in 16-bit and \FuCosTwelveFp{} in 32-bit arithmetic, and by loop 20 they have separated, with \FuCosTwentyBf{} against \FuCosTwentyFp{} (\cref{fig:precision}).
+The last step of the 16-bit run at the last prompt position is the final distance of the persistence rows in \cref{tab:noise}, \FuPersFinalBf\% of the state norm, which lies inside the range that the modifications produce.
+We conclude that over the last third of the budget the 16-bit trajectory converges more and more slowly and that its last steps are as long as rounding errors.
+
+\begin{table}[t]
+\centering
+\caption{Error ratio $\rho$ at horizon one by band of anchors, for Huginn in 16-bit (\FuCapNBf{} test prompts) and 32-bit arithmetic (\FuCapNFp{} test prompts). Weights are fitted per band and precision on calibration prompts, $m$ is the number of states the extrapolation uses, and hindsight weights are chosen per prediction. Up to loop 16 the precisions agree. Beyond it, the 32-bit trajectory is far more predictable, and at loops 25 to 31 linear extrapolation falls below one.}
+\label{tab:bands}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_bands}}
+\end{table}
+
+\emph{Without rounding, the late trajectory is predictable.}
+\Cref{tab:bands} repeats the one-step analysis by band.
+At loops 9 to 16 the calibrated three-state extrapolation reaches $\rho = $ \FuCalEarlyBf{} in 16-bit and \FuCalEarlyFp{} in 32-bit arithmetic.
+At loops 25 to 31 it reaches \FuCalLateBf{} in 16-bit and \FuCalLateFp{} in 32-bit arithmetic, and hindsight weights on five states reach \FuHindLateBf{} and \FuHindLateFp{} (\cref{tab:bands}).
+Linear extrapolation at those loops has $\rho = $ \FuLinLateFp{} in 32-bit arithmetic (\cref{tab:bands}), the only setting in which it beats persistence for a model as released.
+The reversal agrees with the turning criterion of \cref{prop:turn}: with the measured speed ratio of \FuRatioLateFp{} at loop 31 the criterion requires a cosine above $1/(2r) = $ \FuTurnThreshFp{}, and the measured cosine at that loop is \FuCosLateFp{} (\cref{fig:precision}).
+
+\para{Takeaway.}
+The hypothesis holds.
+In 32-bit arithmetic Huginn's trajectory contracts to the end of the budget and written errors decay, and 16-bit arithmetic adds to every state a rounding error that the contraction does not remove, which leaves a floor between \FuFloorMin\% and \FuFloorMax\% of the state norm (\cref{tab:noise}).
+The floor has three consequences for the rest of this manuscript.
+First, it answers the question of \cref{sec:resolution} for Huginn: late in the budget the motion of the reference configuration is increasingly rounding, while the model's dynamics, visible in 32-bit arithmetic, continue to contract smoothly.
+Second, it puts a ceiling on agreement. Any intervention on a 16-bit state changes a share of the direct answers that does not depend on its size (\cref{tab:noise}), so agreement with the full-budget answer cannot separate a good predicted state from a poor one once both are below the floor. The single-jump and closed-loop results for Huginn in \cref{sec:function,sec:closed} are subject to this ceiling, and the cost attributed to copied cache entries in \cref{sec:function} is of the size of the floor and is not established as a cost of the cache.
+Third, the predictable part of Huginn's trajectory was underestimated at late loops. The one-step threshold of $\rho \le 0.85$ is met by fitted weights from loop 17 on in 32-bit arithmetic (\cref{tab:bands}).
+The next section asks whether this helps fast-forwarding in 32-bit arithmetic. A predicted final state does not improve on truncation (\cref{sec:final}), and a one-step extrapolation written into a late loop reduces the output divergence of removing that loop (\cref{sec:visible}). A closed-loop run with one-step jumps at late loops in 32-bit arithmetic is the missing test, and we did not run it.
+The rounding floor is not the functional floor of \cref{sec:function}, which is the measured effect of one fixed perturbation, but it offers a reading of it: that perturbation changed Huginn's readout by about the same amount at whichever loop it was written (\cref{tab:floor}), which is what a level set by rounding and not by the perturbation would produce.
+The control was not run for Ouro, Dory, or CODI.

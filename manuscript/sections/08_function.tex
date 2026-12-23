@@ -1,0 +1,138 @@
+\section{Experiment 6: Does prediction error become output error?}\label{sec:function}
+
+Everything so far concerns distances between states.
+A model's output depends on its state through many further layers, and distance in state space is only a proxy for what happens there.
+Two outcomes would overturn the geometric conclusion.
+The model might be insensitive to extrapolation errors in particular, for instance if they fall in directions that the readout ignores, in which case a large error ratio would be harmless.
+Or the model might be so sensitive to any deviation that even persistence destroys the output, in which case the baseline is not a baseline.
+This experiment replaces computed states by predicted ones and measures what the model then says.
+
+\para{Hypothesis.}
+(a) Persistence is truncation: deleting one loop gives the same readout as running one loop fewer (\cref{prop:auto}).
+(b) The change in the model's output after a single jump increases with the size of the injected error and, at a given size, does not depend on whether the error comes from extrapolation or is random.
+Together with \cref{sec:predict}, (b) implies that persistence, which injects the smallest error, changes the output least.
+
+\para{Method.}
+We run three measurements, the first two on the recurrent-depth models only.
+
+\emph{Readout convergence.}
+For 64 prompts we apply the readout to every intermediate state $h_t$ and compute the Kullback-Leibler (KL) divergence, in nats, from the full-budget next-token distribution to the one read out at loop $t$, and whether the most likely token agrees.
+This measures how much of the output is determined by loop $t$.
+
+\emph{Functional floor and loop deletion.}
+At several loops $t$ we add isotropic Gaussian noise with a norm of 5\% of the state norm to $h_t$, continue the recurrence to the full budget, and measure the KL divergence from the unperturbed readout (three noise draws per prompt and loop).
+We call the result the \emph{functional floor}: the effect of a perturbation that is small, has no structure, and is comparable in size to one step of the trajectory.
+At the same loops we delete one loop, which is a persistence jump of horizon one, and compare its readout with that of a run with budget $T-1$.
+
+\emph{Single-jump substitution} (\cref{alg:subst}).
+For 96 prompts we run the model at the native budget, record the trajectory of the prompt pass, and then rerun it with one jump at step $t$ of horizon $k$ in which the state $h_{t+k}$ is replaced by one of several candidates.
+We call the replacement a \emph{candidate state}. The candidates are the \emph{exact state} $h_{t+k}$ itself, which isolates the effect of the jump mechanism from the effect of prediction error. Persistence. Linear and quadratic extrapolation. Quadratic extrapolation damped by half and quadratic extrapolation rescaled, position by position, to the norm of $h_t$ or of $h_{t+k}$; and a \emph{random} candidate, $h_{t+k}$ plus an isotropic Gaussian vector whose norm equals the error of quadratic extrapolation at that anchor.
+The random candidate separates the size of an error from its direction.
+For Huginn the steps are $t \in \{4, 8, 16\}$ and the horizons $k \in \{1, 2, 4, 8\}$. For Ouro and Dory the only non-boundary choice is $t = 3$, $k = 1$.
+The jump is applied during the forward pass over the prompt, and the model then generates its answer normally.
+As a further control we run the model with budget $T-k$ on every forward pass.
+For CODI the corresponding experiment feeds $k$ candidate states as a block after thought $t$ (\cref{alg:block}), for 384 prompts and every $t \in \{2, 3, 4\}$ and $k \in \{1, 2, 3\}$ with $t + k \le 5$.
+We report the percentage of prompts whose final answer differs from that of the unmodified run (\emph{answer changed}), the percentage whose first generated token differs, the KL divergence of the first-token distribution, and the injected error relative to the norm of the exact state.
+Answer changes are compared between candidates with paired differences and with exact McNemar tests per step and horizon, Holm-adjusted within each model and comparison.
+
+\begin{algorithm}[t]
+\caption{Single-jump substitution for one prompt, step $t$, horizon $k$, and candidate constructor $g$.}
+\label{alg:subst}
+\begin{algorithmic}[1]
+\Require prompt $x$, budget $T$, step $t$, horizon $k$, constructor $g$
+\State run the model on $x$ with budget $T$; record the prompt-pass states $h_0, \dots, h_T$, the first-token distribution $P$, and the answer $y$
+\State $\tilde h \gets g(h_0, \dots, h_t;\, h_{t+k})$ \Comment{only the exact and random candidates use $h_{t+k}$}
+\State rerun the prompt pass: execute transitions $1, \dots, t$, set the state to $\tilde h$, set the loop counter to $t+k$, fill the cache of the skipped loops as in \cref{alg:jump}, execute the remaining $T-t-k$ transitions
+\State read out the first-token distribution $\tilde P$ and generate the answer $\tilde y$ with the unmodified model
+\State \Return $\mathrm{KL}(P \,\Vert\, \tilde P)$,\; $[\arg\max P \ne \arg\max \tilde P]$,\; $[\tilde y \ne y]$,\; $\norm{\tilde h - h_{t+k}} / \norm{h_{t+k}}$
+\end{algorithmic}
+\end{algorithm}
+
+\para{Results.}
+\emph{Readout convergence} (\cref{fig:readout}, \cref{tab:readout}).
+Huginn's readout is far from final for the first eight loops and then converges quickly: the median KL divergence to the final readout is \ReadoutHugTEight{} nats at loop 8, \ReadoutHugTSixteen{} at loop 16, and \ReadoutHugTTwentyFour{} at loop 24, and the most likely token agrees with the final one on \ReadoutTopHugTTwelve\% of prompts at loop 12 and on at least as many at every later loop (\cref{tab:readout}).
+The last sixteen loops change the first-token distribution only slightly.
+Ouro's readout is still moving at its last loop (\ReadoutOuroTThree{} nats at loop 3), and Dory's is almost final after one (\ReadoutDoryTOne{} nats at loop 1; \cref{tab:readout}), which matches the accuracy curves of \cref{fig:accuracy}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_readout}
+\caption{Convergence of the readout on GSM8K prompts. The gray line is the median KL divergence from the full-budget next-token distribution to the distribution read out after $t$ loops, on a logarithmic axis, with a band from the 10th to the 90th percentile over prompts. The dashed violet line is the functional floor, the median KL divergence caused by 5\% noise injected at any loop. Huginn's readout reaches the floor only at its last loops but is within $0.02$ nats of final from loop 16 on, Ouro's is still far from the floor at its last loop, and Dory's reaches it after three loops (values in \cref{tab:readout,tab:floor}).}
+\label{fig:readout}
+\end{figure}
+
+\emph{Functional floor and loop deletion} (\cref{tab:floor}).
+In Huginn, noise of 5\% of the state norm changes the readout by about the same small amount regardless of the loop at which it is injected, with a median KL divergence of \FloorHugNoise{} nats pooled over loops, and deleting one loop changes it by \FloorHugDelete{} nats (\cref{tab:floor}).
+A persistence jump of horizon one is thus as harmless as a perturbation can be in this model.
+The autonomy identity holds exactly: over \AutonomyHugPairs{} pairs of prompt and deleted loop for Huginn, and \AutonomyOuroPairs{} each for Ouro and Dory, the largest absolute difference between the KL divergence after deleting a loop and the KL divergence of the run with budget $T-1$ is exactly \AutonomyHugMax{} in all three models (\cref{tab:floor} therefore lists the deletion row once).
+In Ouro, deleting a loop costs \FloorOuroDelete{} nats, twice the floor of \FloorOuroNoise{} nats (\cref{tab:floor}): with four loops, each one still matters.
+
+\emph{Single-jump substitution} (\cref{tab:e4huginn}, \cref{fig:function}).
+We begin with the control.
+In Huginn the exact state leaves the first-token distribution unchanged (KL divergence \KlHugExactKOne{} nats at horizon one) and still changes the final answer on \FlipHugExactKOne\% of prompts (\cref{tab:e4huginn}).
+The prompt pass of such a run is identical to the unmodified one, so the change must enter through the attention cache: later tokens attend to the cache entries of the skipped loops, which hold copies and not the entries the loops would have produced.
+An earlier draft concluded from this that copying has a cost of its own. \Cref{sec:floor} withdraws that conclusion: in 16-bit arithmetic any difference between two runs, however small, changes a comparable share of answers, and \cref{sec:visible} finds the same share for an exact-state jump and for a written state with no skipped loop (\cref{tab:inject}).
+The rate therefore bounds from below what any predictor can achieve in the reference configuration, and whether a better cache fill would lower it is open.
+Huginn's accuracy in this sample is \EfourRefAccHug\% (\cref{tab:e4huginn}), so, as anticipated in \cref{sec:fidelity}, answer changes and not accuracy carry the signal.
+
+Relative to that control, hypothesis (b) holds in Huginn.
+At horizons one and two the candidates are close to one another and to the exact state: persistence changes \FlipHugPersKOne\% of answers at horizon one and linear extrapolation \FlipHugLinKOne\%, a paired difference of \FlipDeltaHugLinKOne{} pp (\cref{tab:e4huginn}).
+The injected errors are small there and the first-token KL divergences stay near the functional floor.
+The candidates separate as the horizon grows and the errors with it.
+At horizon eight, pooled over the three steps, persistence changes \FlipHugPersKEight\% of answers, linear extrapolation \FlipHugLinKEight\% (\FlipDeltaHugLinKEight{} pp more), and quadratic extrapolation \FlipHugQuadKEight\% (\FlipDeltaHugQuadKEight{} pp more; \cref{tab:e4huginn}).
+In the single setting with the latest step and the longest horizon ($t=16$, $k=8$) the rates are \CellHugPers\% for persistence, \CellHugLin\% for linear, \CellHugQuad\% for quadratic extrapolation, and \CellHugRand\% for the random candidate (\cref{tab:mcnemar}).
+Of the \McHugLinCells{} step and horizon settings, linear extrapolation differs significantly from persistence in \McHugLinSig{} and quadratic in \McHugQuadSig{} after Holm adjustment (smallest adjusted $p$ \McHugLinMinP{} and \McHugQuadMinP{}), all at horizon eight and all in the direction of more changed answers (\cref{tab:mcnemar}).
+Persistence does not differ significantly from the exact state in any setting (smallest adjusted $p = \McHugPersExactMinP$; \cref{tab:mcnemar}).
+
+The random candidate shows that what matters is the size of the error.
+Quadratic extrapolation and a random vector of the same norm change the answer at statistically indistinguishable rates in all twelve settings (smallest adjusted $p = \McHugQuadRandMinP$; \cref{tab:mcnemar}), and their first-token KL divergences are close at every horizon (\cref{tab:e4huginn}).
+Across the 16 combinations of candidate and horizon at a given step, the rank correlation between the median injected error and the median first-token KL divergence is \RankHugTFour{} at step 4, \RankHugTEight{} at step 8, and \RankHugTSixteen{} at step 16 (\cref{fig:function}b).
+The correlation is computed within a step because the model forgets early perturbations: an error injected at step 4 has 28 loops to be contracted away, and \cref{tab:strat} shows quadratic errors of ten times the state norm at early steps that move the readout less than errors of about half the state norm at late steps.
+Rescaling the quadratic prediction to the correct norm reduces the injected error but does not bring its effect down to that of persistence (\cref{tab:e4huginn}), so the damage is not a matter of the norm alone.
+
+\begin{table}[t]
+\centering
+\caption{Single-jump substitution in Huginn (GSM8K, 96 prompts, steps $t \in \{4, 8, 16\}$ pooled, so 288 runs per row). For each horizon $k$ and candidate state: percentage of prompts whose final answer changes, its paired difference to persistence in percentage points, percentage whose first generated token changes, median KL divergence of the first-token distribution, median injected error relative to the norm of the exact state, and accuracy. Brackets are 95\% intervals over prompts. The exact state changes answers through the cache convention alone. Beyond that, output change grows with the injected error, and a random vector with the error norm of quadratic extrapolation does as much damage as quadratic extrapolation.}
+\label{tab:e4huginn}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_huginn}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_function}
+\caption{Output change after substituting one state. (a) Huginn: percentage of prompts whose final answer changes, by horizon $k$, for five candidate states (pooled over steps 4, 8, and 16; bars are 95\% intervals over prompts). (b) Huginn: median first-token KL divergence against median injected error relative to the state norm, one point per candidate, step, and horizon, on logarithmic axes. The dotted line is the functional floor. (c) Ouro (filled) and Dory (open) at horizon one: percentage of prompts whose first generated token changes. In Huginn the candidates separate only at long horizons, where extrapolation errors are large, and quadratic extrapolation coincides with a random vector of equal norm. In Ouro the ordering follows the injected error, and Dory is insensitive to all candidates (values in \cref{tab:e4huginn,tab:e4short}).}
+\label{fig:function}
+\end{figure}
+
+The short models bracket Huginn (\cref{tab:e4short}).
+Ouro is sensitive: persistence changes the first token on \TopOuroPersKOne\% of prompts, linear extrapolation on \TopOuroLinKOne\%, quadratic on \TopOuroQuadKOne\%, and the random candidate on \TopOuroRandKOne\% (\cref{tab:e4short}).
+Quadratic extrapolation changes significantly more answers than persistence (\FlipDeltaOuroQuadKOne{} pp, adjusted $p$ \McOuroQuadMinP{}; \cref{tab:mcnemar}).
+Here the random candidate is more harmful than the extrapolation error of equal norm, so in Ouro the direction of an error matters as well as its size. The ordering of persistence, linear, and quadratic still follows the injected error.
+Dory is insensitive: no candidate changes any answer (\FlipDoryQuadKOne\% for quadratic extrapolation; \cref{tab:e4short}), although the first-token KL divergence still orders the candidates by injected error.
+A reduced budget on every forward pass changes \FlipDoryBudgetKOne\% of Dory's answers (\cref{tab:e4short}), which shows that Dory's answers can change and that a single substitution in the prompt pass is too small an intervention to do it.
+For CODI, no candidate changes more than \MaxFlipCodiPros\% of answers on ProsQA or more than \MaxFlipCodiPronto\% on PrOntoQA, the exact states included, with no significant difference in any of the \McCodiProsLinCells{} settings per comparison (\cref{tab:e4codi,tab:mcnemar}). At a fixed point, it does not matter which nearby vector is fed.
+
+\begin{table}[t]
+\centering
+\caption{Single-jump substitution in Ouro (top) and Dory (bottom) on GSM8K at step $t=3$ and horizon $k=1$, 96 prompts each. Columns as in \cref{tab:e4huginn}. The jump is applied in the forward pass that produces the first token, and the last row of each block reduces the budget on every forward pass. Ouro's output degrades in the order of the injected error, while Dory's answers do not change under any single substitution.}
+\label{tab:e4short}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_ouro}
+\end{adjustbox}
+
+\vspace{4pt}
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_dory}
+\end{adjustbox}
+\end{table}
+
+\para{Takeaway.}
+The geometric conclusion carries over to function.
+Where a model is sensitive at all, the damage done by a substituted state follows the size of the injected error, and linear and quadratic extrapolation inject larger errors than persistence at every horizon.
+In Huginn a structured extrapolation error is no more benign than a random one of the same size, so there is no hidden sense in which extrapolated states are ``right in the directions that matter''.
+Persistence sits at the functional floor for single jumps, and by the autonomy identity it is the same computation as a smaller budget.
+The experiment also sets expectations for closed-loop use: in the 16-bit reference configuration a jump changes about a tenth of Huginn's answers even with a perfect predictor, and the last half of Huginn's budget moves the readout so little that any method which shortens it, including plain truncation, will look good on agreement.

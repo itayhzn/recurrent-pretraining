@@ -1,0 +1,27 @@
+\begin{tabular}{lrrr}
+\toprule
+Predictor of $h_T$ & from loop 8 & from loop 16 & from loop 24 \\
+\midrule
+\multicolumn{4}{l}{\emph{16-bit arithmetic, 389 test prompts}} \\
+Linear & 15.80 [15.70, 15.89] & 9.07 [8.96, 9.19] & 4.62 [4.55, 4.70] \\
+Calibrated, $m=3$ & 0.98 [0.98, 0.98] & 0.96 [0.96, 0.97] & 0.97 [0.97, 0.98] \\
+Calibrated, $m=8$ & 0.96 [0.96, 0.96] & 0.95 [0.95, 0.95] & 0.96 [0.95, 0.96] \\
+Hindsight, $m=3$ & 0.98 [0.98, 0.98] & 0.96 [0.96, 0.96] & 0.96 [0.96, 0.97] \\
+Hindsight, $m=8$ & 0.96 [0.96, 0.96] & 0.94 [0.94, 0.94] & 0.93 [0.93, 0.94] \\
+Hindsight, all earlier states & 0.96 [0.96, 0.96] & 0.94 [0.94, 0.94] & 0.92 [0.92, 0.93] \\
+Anderson mixing, 4 residuals & 1.03 [1.03, 1.03] & 1.02 [1.02, 1.02] & 1.01 [1.00, 1.01] \\
+Geometric & 1.01 [1.01, 1.01] & 1.05 [1.05, 1.06] & 1.05 [1.04, 1.05] \\
+Hindsight, all earlier states, last prompt position only & 0.94 [0.94, 0.94] & 0.89 [0.89, 0.90] & 0.80 [0.79, 0.81] \\
+\addlinespace
+\multicolumn{4}{l}{\emph{32-bit arithmetic, 129 test prompts}} \\
+Linear & 15.89 [15.72, 16.05] & 8.95 [8.71, 9.17] & 4.16 [4.01, 4.33] \\
+Calibrated, $m=3$ & 0.98 [0.98, 0.98] & 0.97 [0.96, 0.97] & 0.96 [0.95, 0.98] \\
+Calibrated, $m=8$ & 0.96 [0.96, 0.97] & 0.95 [0.95, 0.96] & 0.95 [0.94, 0.97] \\
+Hindsight, $m=3$ & 0.98 [0.98, 0.98] & 0.96 [0.95, 0.96] & 0.93 [0.92, 0.94] \\
+Hindsight, $m=8$ & 0.96 [0.96, 0.96] & 0.94 [0.94, 0.94] & 0.90 [0.89, 0.91] \\
+Hindsight, all earlier states & 0.96 [0.96, 0.96] & 0.94 [0.93, 0.94] & 0.89 [0.88, 0.90] \\
+Anderson mixing, 4 residuals & 1.03 [1.03, 1.04] & 1.02 [1.02, 1.03] & 1.01 [1.00, 1.02] \\
+Geometric & 1.01 [1.01, 1.01] & 1.05 [1.05, 1.06] & 1.11 [1.10, 1.13] \\
+Hindsight, all earlier states, last prompt position only & 0.94 [0.93, 0.94] & 0.89 [0.88, 0.90] & 0.78 [0.76, 0.79] \\
+\bottomrule
+\end{tabular}

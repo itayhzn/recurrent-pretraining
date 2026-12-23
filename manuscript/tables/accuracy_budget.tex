@@ -1,0 +1,73 @@
+{\small\setlength{\tabcolsep}{4.5pt}
+\begin{longtable}{lllrrrr}
+\caption{Task accuracy as a function of the recurrence budget $T$ (number of loops for the recurrent-depth models, number of latent thoughts for CODI). Accuracy is in percent with a 95\% bootstrap interval over prompts. The last column is the paired difference to the native budget (marked $^\star$) in percentage points (pp). Budgets above the native one are outside the operating regime the models were evaluated at by their authors.}\label{tab:accuracy}\\
+\toprule
+Model & Benchmark & Protocol & $T$ & $n$ & Accuracy (\%) & $\Delta$ to native (pp) \\
+\midrule
+\endfirsthead
+\toprule
+Model & Benchmark & Protocol & $T$ & $n$ & Accuracy (\%) & $\Delta$ to native (pp) \\
+\midrule
+\endhead
+Huginn & GSM8K & direct & 8 & 256 & 2.7 [0.8, 4.7] & -0.8 [-3.1, 1.6] \\
+ &  &  & 16 & 256 & 3.5 [1.6, 5.9] & 0.0 [-1.2, 1.2] \\
+ &  &  & 32$^\star$ & 256 & 3.5 [1.6, 5.9] & reference \\
+\addlinespace
+Huginn & Synthetic arithmetic & direct & 8 & 256 & 5.1 [2.7, 7.8] & -3.1 [-5.9, -0.4] \\
+ &  &  & 16 & 256 & 6.6 [3.5, 9.8] & -1.6 [-3.1, -0.4] \\
+ &  &  & 32$^\star$ & 256 & 8.2 [5.1, 11.3] & reference \\
+\addlinespace
+Huginn & SVAMP & direct & 8 & 256 & 6.2 [3.5, 9.4] & -6.6 [-10.9, -2.3] \\
+ &  &  & 16 & 256 & 12.1 [8.6, 16.8] & -0.8 [-3.1, 1.6] \\
+ &  &  & 32$^\star$ & 256 & 12.9 [9.0, 17.6] & reference \\
+\addlinespace
+Huginn & GSM8K & chain of thought & 8 & 96 & 15.6 [8.3, 22.9] & -21.9 [-31.2, -12.5] \\
+ &  &  & 16 & 96 & 33.3 [24.0, 42.7] & -4.2 [-12.5, 4.2] \\
+ &  &  & 32$^\star$ & 96 & 37.5 [28.1, 47.9] & reference \\
+\addlinespace
+Ouro & GSM8K & direct & 1 & 256 & 8.2 [5.1, 11.7] & -12.9 [-18.4, -7.4] \\
+ &  &  & 2 & 256 & 14.8 [10.5, 19.5] & -6.2 [-10.9, -2.0] \\
+ &  &  & 3 & 256 & 18.8 [14.1, 23.8] & -2.3 [-5.1, 0.0] \\
+ &  &  & 4$^\star$ & 256 & 21.1 [16.4, 26.6] & reference \\
+ &  &  & 8 & 256 & 21.5 [16.8, 27.0] & 0.4 [-2.3, 3.5] \\
+\addlinespace
+Ouro & Synthetic arithmetic & direct & 1 & 256 & 18.0 [13.3, 23.0] & -20.3 [-25.4, -15.2] \\
+ &  &  & 2 & 256 & 31.6 [26.2, 37.5] & -6.6 [-10.2, -3.1] \\
+ &  &  & 3 & 256 & 34.4 [28.5, 39.9] & -3.9 [-7.0, -1.2] \\
+ &  &  & 4$^\star$ & 256 & 38.3 [32.4, 44.1] & reference \\
+ &  &  & 8 & 256 & 38.7 [32.8, 44.9] & 0.4 [-1.6, 2.3] \\
+\addlinespace
+Dory & GSM8K & direct & 1 & 256 & 18.4 [13.7, 23.4] & -1.6 [-5.1, 2.3] \\
+ &  &  & 2 & 256 & 19.9 [15.2, 25.4] & 0.0 [-2.7, 2.7] \\
+ &  &  & 3 & 256 & 21.1 [16.4, 26.6] & 1.2 [-0.8, 3.5] \\
+ &  &  & 4$^\star$ & 256 & 19.9 [15.2, 25.0] & reference \\
+ &  &  & 8 & 256 & 21.5 [16.4, 26.6] & 1.6 [-0.4, 3.5] \\
+\addlinespace
+Dory & Synthetic arithmetic & direct & 1 & 256 & 38.3 [32.4, 44.1] & -5.5 [-9.4, -2.0] \\
+ &  &  & 2 & 256 & 43.0 [37.1, 49.2] & -0.8 [-2.0, 0.0] \\
+ &  &  & 3 & 256 & 43.8 [37.9, 50.0] & 0.0 [0.0, 0.0] \\
+ &  &  & 4$^\star$ & 256 & 43.8 [37.9, 50.0] & reference \\
+ &  &  & 8 & 256 & 43.8 [37.9, 50.0] & 0.0 [-1.2, 1.2] \\
+\addlinespace
+CODI (ProsQA) & ProsQA & direct & 0 & 500 & 82.2 [78.6, 85.6] & 1.8 [-0.4, 4.0] \\
+ &  &  & 1 & 500 & 82.0 [78.4, 85.4] & 1.6 [-0.4, 3.6] \\
+ &  &  & 2 & 500 & 82.4 [78.6, 85.6] & 2.0 [0.4, 3.8] \\
+ &  &  & 3 & 500 & 82.2 [78.8, 85.4] & 1.8 [0.4, 3.2] \\
+ &  &  & 4 & 500 & 81.4 [77.8, 84.6] & 1.0 [-0.2, 2.4] \\
+ &  &  & 5 & 500 & 81.8 [78.2, 85.2] & 1.4 [0.4, 2.6] \\
+ &  &  & 6$^\star$ & 500 & 80.4 [76.8, 83.8] & reference \\
+ &  &  & 8 & 500 & 81.0 [77.4, 84.4] & 0.6 [-0.4, 1.6] \\
+ &  &  & 12 & 500 & 81.2 [77.8, 84.4] & 0.8 [-0.6, 2.2] \\
+\addlinespace
+CODI (PrOntoQA) & PrOntoQA & direct & 0 & 800 & 95.0 [93.4, 96.5] & 0.0 [-0.6, 0.6] \\
+ &  &  & 1 & 800 & 95.0 [93.4, 96.4] & 0.0 [-0.5, 0.5] \\
+ &  &  & 2 & 800 & 95.0 [93.4, 96.4] & 0.0 [-0.5, 0.5] \\
+ &  &  & 3 & 800 & 95.0 [93.5, 96.4] & 0.0 [-0.4, 0.4] \\
+ &  &  & 4 & 800 & 95.0 [93.5, 96.4] & 0.0 [-0.4, 0.4] \\
+ &  &  & 5 & 800 & 95.1 [93.6, 96.5] & 0.1 [0.0, 0.4] \\
+ &  &  & 6$^\star$ & 800 & 95.0 [93.5, 96.4] & reference \\
+ &  &  & 8 & 800 & 95.0 [93.5, 96.4] & 0.0 [-0.4, 0.4] \\
+ &  &  & 12 & 800 & 94.5 [92.9, 96.0] & -0.5 [-1.2, 0.2] \\
+\bottomrule
+\end{longtable}
+}

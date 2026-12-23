@@ -1,0 +1,55 @@
+\section{Experiment 1: Is the instrumentation faithful, and does the budget matter?}\label{sec:fidelity}
+
+Every later experiment reads states out of a model, and several write states back in.
+Both operations require running the recurrence one transition at a time outside the model's own forward pass, and a discrepancy between our stepwise execution and the model's native execution would contaminate everything downstream.
+The first experiment therefore establishes two preconditions: that our execution reproduces the models, and that the budget we are trying to save buys something.
+
+\para{Hypothesis.}
+(a) Stepwise execution with state capture reproduces the native forward pass up to the numerical noise of 16-bit arithmetic, and restarting the recurrence from a captured state reproduces the original run exactly.
+(b) Task accuracy increases with the budget up to the native budget, so that transitions are worth saving.
+
+\para{Method.}
+For each recurrent-depth model and \EzeroHugN{} prompts we compare, at the native budget, the next-token logits of three executions: the model's own forward pass, our stepwise execution, and a \emph{replay} in which the recurrence is restarted from a captured state $h_t$ at an early, a middle, and a late step.
+We report the largest absolute logit difference over prompts and whether the most likely token agrees.
+For Huginn, which decodes with an attention cache, we also perform a jump with the exact future state $h_{t+1}$ in place of a prediction (the \emph{exact state} condition used again in \cref{sec:function}) and compare the first-token logits.
+For CODI we check that two serial runs give the same answer and that feeding three exact future states in one forward pass (the predicted-block mechanism of \cref{alg:block} with exact states) gives the same answer as the serial run. We also record the largest distance between a fed state and the state the model computes at the same position, in units of the recent speed.
+Independently of the models, \UnitTestsN{} unit tests check the geometric quantities of \cref{sec:extrap} on synthetic trajectories with known answers: constant, linear, quadratic, cubic, turning, reversing, and oscillating trajectories, on which linear and quadratic extrapolation must be exact for polynomials of matching degree and the identities between the recorded errors must hold.
+For hypothesis (b) we measure accuracy at several budgets on 256 prompts per benchmark (96 for the chain-of-thought protocol, and all available items for CODI).
+
+\para{Results.}
+\Cref{tab:audit} summarizes the fidelity checks.
+Replay is exact for all three recurrent-depth models (logit difference 0.000), and the exact-state jump leaves Huginn's first-token logits unchanged.
+Stepwise execution differs from the native forward pass by at most \EzeroHugUninstr{} logits for Huginn and \EzeroDoryUninstr{} for Dory, with the same most likely token on every prompt. Differences of this size are expected when the same operations are grouped differently in 16-bit arithmetic.
+All geometric unit tests pass.
+For CODI, answers are identical across repeated runs and between block and serial execution, but the fed and recomputed states differ by up to \EzeroCodiResid{} recent speeds even though they are mathematically the same vectors.
+We return to this discrepancy in \cref{sec:resolution}, where it turns out to be informative.
+
+\begin{table}[t]
+\centering
+\caption{Fidelity checks at the native budget. For the recurrent-depth models: largest absolute next-token logit difference between a replay from a captured state and the original run (Replay), between stepwise and native execution (Native), agreement of the most likely token between stepwise and native execution, and logit difference after a jump with the exact future state. For CODI: fraction of prompts with identical answers across two serial runs (Repeat) and between block and serial execution with exact states (Exact block), and the largest distance between fed and recomputed states in units of the recent speed. Stepwise execution is exact under replay and agrees with native execution to within the noise of 16-bit arithmetic.}
+\label{tab:audit}
+\small
+\input{tables/e0_audit}
+\end{table}
+
+\Cref{fig:accuracy} and \cref{tab:accuracy} show accuracy as a function of the budget.
+The picture differs sharply between models.
+Ouro behaves as the premise of this project assumes: GSM8K accuracy rises from \AccOuroGsmDirectTOne\% at one loop to \AccOuroGsmDirectTFour\% at the native four (\cref{tab:accuracy}).
+Huginn's accuracy under the chain-of-thought protocol rises from \AccHugGsmCotTEight\% at 8 loops to \AccHugGsmCotTThirtyTwo\% at 32 (\cref{tab:accuracy}), but under the direct protocol it is \AccHugGsmDirectTThirtyTwo\% at 32 loops (\cref{tab:accuracy}), close to zero.
+Dory's accuracy is flat: \AccDoryGsmDirectTOne\% at one loop and \AccDoryGsmDirectTFour\% at four (\cref{tab:accuracy}).
+CODI's accuracy does not depend on the number of thoughts at all, including zero thoughts: \AccCodiProsTZero\% with no thoughts against \AccCodiProsTSix\% with six on ProsQA, and \AccCodiProntoTZero\% against \AccCodiProntoTSix\% on PrOntoQA (\cref{tab:accuracy}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_accuracy_budget}
+\caption{Task accuracy as a function of the budget $T$ (loops for Huginn, Ouro, and Dory; latent thoughts for CODI). Lines are means over prompts, bands are 95\% bootstrap intervals over prompts, colors and markers distinguish benchmark and protocol, and the dotted vertical line marks the native budget. Accuracy grows with the budget for Ouro and for Huginn with chain of thought. It is flat for Dory and for CODI, and Huginn's direct-answer accuracy is near zero at every budget (values in \cref{tab:accuracy}).}
+\label{fig:accuracy}
+\end{figure}
+
+\para{Takeaway.}
+The instrumentation is faithful, so later differences are properties of the models.
+The second precondition holds only in part, and this shapes how the remaining experiments must be read.
+First, where accuracy is flat in the budget (Dory, CODI), a smaller budget is a free speedup and any jump mechanism can at best tie it.
+Second, Huginn's direct-answer accuracy is too low for accuracy to detect damage from a jump, so for Huginn we measure function by agreement with the full-budget run (the same answer, the same first token, and the divergence between readouts) and treat accuracy as secondary.
+Third, we did not verify our CODI checkpoints against the accuracies reported by their authors, and the insensitivity to the number of thoughts may be a property of these checkpoints.
+None of this affects the question of predictability, which concerns trajectories and to which we now turn.

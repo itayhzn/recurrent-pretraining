@@ -1,0 +1,77 @@
+\section{Experiment 5: Can the trajectory tell us when extrapolation fails?}\label{sec:select}
+
+The original plan allowed for the possibility that extrapolation would work only at some anchors, and proposed to find them with \emph{geometric features}: quantities computed from the last few states that describe how curved the trajectory currently is.
+After \cref{sec:predict,sec:family} there are almost no anchors at which polynomial extrapolation works, so selectivity cannot rescue the idea.
+We report the experiment nonetheless, for two reasons.
+It tests a claim that is interesting in its own right, namely that local geometry predicts future prediction error.
+And our first analysis of it passed the criterion we had set while measuring something else, which is a mistake worth documenting.
+
+\para{Hypothesis.}
+Geometric features available at step $t$ predict whether the extrapolation error at that anchor is large, and they do so better than the step index and the speed alone.
+The criterion set in advance was an improvement in the ranking of anchors by risk over a baseline that uses step index and speed.
+
+\para{Method.}
+All features are causal: they use $h_t$ and earlier states only.
+Besides the recent speed $S_t$ of \cref{sec:family-def}, we define the \emph{relative acceleration} $\norm{a_t}/s_t$, the \emph{past turning angle} between $v_t$ and $v_{t-1}$, the \emph{normal acceleration} (the norm of the component of $a_t$ orthogonal to $v_t$, divided by $s_t$), the \emph{norm drift} $\lvert \norm{h_t} - \norm{h_{t-1}} \rvert / \norm{h_{t-1}}$, and the \emph{relative jerk} $\norm{a_t - a_{t-1}}/\norm{a_t}$.
+We compare three nested feature sets with logistic regression on standardized features, fitted on calibration prompts: the step index $t$ alone, which we call \emph{depth}. Depth and speed (adding $\log s_t$, $\log S_t$, and $s_t/s_{t-1}$); and depth, speed, and geometry (adding the logarithms of relative acceleration and normal acceleration, the past turning angle, the norm drift, and, for Huginn only, the logarithm of the relative jerk, which needs four states).
+We score each model by the area under the ROC curve (AUROC) on test anchors and report the paired difference between the last two feature sets.
+
+\emph{The retired analysis.}
+The protocol labeled an anchor as high-error when its quadratic extrapolation error in units of recent speed, $E_{\mathrm{quad}}/S_t$, exceeded its median over the non-test prompts, pooling anchors of all horizons.
+Since the extrapolation error grows steeply with the horizon (\cref{tab:e1main}), this label is nearly a function of the horizon, and any feature set that is evaluated across horizons inherits a high AUROC from that fact.
+We quantify the confound by scoring the horizon $k$ itself as a predictor of the pooled label.
+
+\emph{The replacement.}
+We fix the horizon and use two labels, each defined by a threshold at the calibration median: the linear extrapolation error in units of recent speed, $E_{\mathrm{lin}}/S_t$, and the linear extrapolation error relative to persistence, $E_{\mathrm{lin}}/E_0$.
+The second label is the one that matters for a decision, because a jump competes with persistence.
+For a visual summary we sort test anchors by predicted risk and plot, as a function of the fraction of anchors accepted (the coverage), the fraction of accepted anchors that are high-error.
+
+\para{Results.}
+\Cref{tab:pooled} shows the confound.
+The horizon alone predicts the pooled label with an AUROC of \PoolAucKHug{} for Huginn, \PoolAucKCodiPros{} for CODI on ProsQA, and \PoolAucKCodiPronto{} for CODI on PrOntoQA (\cref{tab:pooled}).
+A classifier that receives the horizon, or any feature correlated with it, passes a criterion stated in terms of this label without knowing anything about the trajectory.
+We therefore retire the pooled analysis. Its apparent success was an artifact of pooling.
+
+\begin{table}[t]
+\centering
+\caption{The confound in the retired pooled-horizon analysis: AUROC of the horizon $k$ alone as a predictor of the label ``quadratic extrapolation error in units of recent speed is above its median over non-test prompts'', on test anchors pooled over horizons, with 95\% intervals over prompts. Ouro and Dory have a single non-boundary horizon and are not affected. The horizon predicts the pooled label almost perfectly, so the label does not measure selectivity.}
+\label{tab:pooled}
+\small
+\input{tables/e2_pooled}
+\end{table}
+
+\Cref{tab:fixedk} and \cref{fig:select} give the fixed-horizon analysis.
+For Huginn the hypothesis holds: at horizon one, adding geometry raises the AUROC for the label $E_{\mathrm{lin}}/S_t$ from \AucDsHugKOneS{} to \AucGeoHugKOneS{}, a paired difference of \AucDeltaHugKOneS{}, and for the label $E_{\mathrm{lin}}/E_0$ the difference is \AucDeltaHugKOneR{} (\cref{tab:fixedk}).
+The effect persists at horizon two, with differences of \AucDeltaHugKTwoS{} and \AucDeltaHugKTwoR{} (\cref{tab:fixedk}).
+Among the 40\% of Huginn's test anchors that the geometry model ranks as safest, \RiskFortyGeoHug\% are high-error, against \RiskFortyDsHug\% for the model with depth and speed (\cref{fig:select}).
+The reason is not mysterious: at horizon one, $E_{\mathrm{lin}} = \norm{a_{t+1}}$, so the label asks whether the next acceleration is large relative to the speed, and the relative acceleration at step $t$ is a strong predictor of the relative acceleration at step $t+1$.
+
+For CODI geometry adds nothing: the paired differences are \AucDeltaCodiProsKOneS{} and \AucDeltaCodiProsKOneR{} on ProsQA at horizon one, and similar on PrOntoQA and at horizon two (\cref{tab:fixedk}).
+This is what jitter predicts, since the past of uncorrelated noise carries no information about its future.
+For Ouro and Dory the evidence is mixed and weak.
+The differences for the label $E_{\mathrm{lin}}/S_t$ are \AucDeltaOuroKOneS{} for Ouro and \AucDeltaDoryKOneS{} for Dory, and for the label $E_{\mathrm{lin}}/E_0$ they are \AucDeltaOuroKOneR{} and \AucDeltaDoryKOneR{} (\cref{tab:fixedk}).
+The one large value, for Dory, arises because the baseline ranks test anchors worse than chance (AUROC \AucDsDoryKOneR{}), which with one anchor per prompt indicates an unstable fit and not a reliable gain.
+
+\begin{table}[t]
+\centering
+\caption{Fixed-horizon selectivity on test anchors. For each model, horizon $k$, and label (extrapolation error above the calibration median, in two normalizations), the table gives the percentage of high-error anchors (Base), the AUROC of three nested logistic regressions fitted on calibration prompts, and the paired difference in AUROC between the last two ($\Delta$AUROC), with 95\% intervals over prompts. Ouro and Dory have one anchor step, so depth is uninformative (AUROC 0.5). Geometry adds substantial ranking information for Huginn and none for CODI.}
+\label{tab:fixedk}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e2_fixedk}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_selectivity}
+\caption{Risk against coverage at horizon one for the label $E_{\mathrm{lin}}/S_t$ above the calibration median. Test anchors are sorted by the risk predicted from depth (dotted gray), depth and speed (dashed violet), or depth, speed, and geometry (solid green). The horizontal axis is the fraction of anchors accepted and the vertical axis the percentage of high-error anchors among them, so lower is better. Geometry separates the curves only for Huginn, where the lowest-risk 40\% of anchors contain almost no high-error anchor (AUROC values in \cref{tab:fixedk}).}
+\label{fig:select}
+\end{figure}
+
+\para{Takeaway.}
+In Huginn, local geometry does predict how large the linear extrapolation error will be, well beyond what depth and speed provide.
+What it predicts is the size of a loss.
+Linear extrapolation beats persistence at \WinHugLinKOne\% of Huginn's one-step anchors (\cref{tab:e1main}), so the anchors that the geometry model ranks as safest are those at which linear extrapolation loses by the least, and a selective policy built on it can at best approach persistence from above.
+Selectivity is a second-order tool: it can sharpen a predictor that is right on average, and it cannot create one.
+The methodological lesson is that a risk label pooled over horizons measures the horizon, and that a selectivity claim needs a fixed-horizon analysis and a label defined relative to the baseline the decision competes with.

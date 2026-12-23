@@ -1,0 +1,63 @@
+\section{Setting}\label{sec:setting}
+
+This section fixes the objects that the rest of the manuscript manipulates: what a state is in each model, which tasks we run, how prompts are split, and how uncertainty is reported.
+We keep the description at the level needed to interpret the experiments. Implementation choices that matter for a specific result are restated where that result appears.
+
+\subsection{Latent reasoning models and their states}\label{sec:models}
+
+Let $x$ be a tokenized prompt with $S$ positions.
+A latent reasoning model maps $x$ to a context $c(x)$ (the token embeddings, possibly after a few non-recurrent layers), initializes a state $h_0$, and applies a transition map $F$ for $T$ steps,
+\begin{equation}
+h_{t+1} = F(h_t;\, c(x)), \qquad t = 0, \dots, T-1, \label{eq:rec}
+\end{equation}
+after which a \emph{readout} maps the final state $h_T$ to a distribution over the next token.
+We call $T$ the budget and each application of $F$ a transition.
+
+In a recurrent-depth model the state is a tensor $h_t \in \R^{S\times d}$ with one $d$-dimensional vector per prompt position, and a transition is one pass through a block of transformer layers. We call it a \emph{loop}.
+We treat the whole tensor as one vector of dimension $D = Sd$ with the Euclidean (Frobenius) norm, so that a prediction of the state is a prediction for every position at once.
+In a continuous-thought model the state is a single vector $h_t \in \R^{d}$, the model's last hidden vector after a learned projection, which is appended to the input sequence as the next embedding. We call a transition a \emph{thought}.
+Here the transition also attends to all earlier positions through the attention cache, so \cref{eq:rec} holds with a context that grows by one position per thought.
+
+\Cref{tab:models} lists the four models.
+Huginn-0125~\citep{geiping2025huginn} is trained with a randomly sampled number of loops and evaluated by its authors at $T=32$. Its initial state is random, so a run is defined by the prompt and a seed, which we fix per prompt.
+Ouro-2.6B~\citep{zhu2025ouro} and Dory1.0-4B~\citep{dory2026} use four loops.
+CODI~\citep{shen2025codi} distills chain-of-thought reasoning into six thoughts of a GPT-2 model. We use two checkpoints, trained for ProsQA and for PrOntoQA.
+The \emph{native budget} of a model is the budget in \cref{tab:models}. We also run smaller budgets, and for the short models a budget of twice the native one, which we mark as outside the regime the models were built for.
+
+\begin{table}[t]
+\centering
+\caption{Models studied. $d$ is the hidden size, the native budget is the number of transitions the model is evaluated with by its authors, and the last column gives the object we treat as the state $h_t$.}
+\label{tab:models}
+\small
+\begin{tabular}{llrrll}
+\toprule
+Model & Family & Parameters & $d$ & Native budget & State $h_t$ \\
+\midrule
+Huginn-0125 & recurrent depth & 3.5B & 5280 & 32 loops & all prompt positions, $\R^{S\times d}$ \\
+Ouro-2.6B & recurrent depth & 2.6B & 2048 & 4 loops & all prompt positions, $\R^{S\times d}$ \\
+Dory1.0-4B & recurrent depth & 4B & 2560 & 4 loops & all prompt positions, $\R^{S\times d}$ \\
+CODI (GPT-2) & continuous thought & 0.1B & 768 & 6 thoughts & one fed-back vector, $\R^{d}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tasks, prompts, and splits}\label{sec:tasks}
+
+The recurrent-depth models are evaluated on arithmetic word problems: GSM8K~\citep{cobbe2021gsm8k} is the primary benchmark, and SVAMP~\citep{patel2021svamp} and a synthetic benchmark of chained arithmetic (288 problems with one to six operations) serve as robustness checks.
+The CODI checkpoints are evaluated on the logical reasoning tasks they were trained for, ProsQA~\citep{hao2024coconut} and PrOntoQA~\citep{saparov2023prontoqa}.
+For the recurrent-depth models we use a \emph{direct} protocol: the prompt asks for the final number only and ends with the words ``The answer is'', so that the first generated token starts the answer and all reasoning must happen in the latent state.
+For Huginn we additionally run a \emph{chain-of-thought} protocol in which the model writes its reasoning before the answer.
+Decoding is greedy in all experiments, and all models run in 16-bit floating point (bfloat16) on one GPU, which is their reference configuration.
+
+Every prompt is assigned to one of three splits by a hash of its identifier: 25\% development, 25\% calibration, and 50\% test.
+Anything that is fitted, including thresholds, extrapolation weights, and risk tables, is fitted on calibration prompts only, and every reported prediction statistic is computed on test prompts.
+Experiments that fit nothing (accuracy as a function of budget and the substitution experiment of \cref{sec:function}) use prompts from all splits.
+
+\subsection{Statistical conventions}\label{sec:stats}
+
+A prompt contributes many correlated measurements (one per step, horizon, and repetition), so the prompt is the unit of resampling throughout.
+We write $x\ [a, b]$ for a point estimate $x$ with a 95\% percentile bootstrap interval $[a, b]$ obtained by resampling prompts with replacement (2000 resamples for means and rates, 500 to 1000 for medians and ranking statistics).
+When an observed rate is exactly 0\% or 100\% the bootstrap interval is degenerate, and we report the exact binomial (Clopper-Pearson) interval over prompts instead.
+Rates and accuracies are given in percent and their differences in percentage points (pp).
+Differences between two conditions are always paired within prompt.
+For paired binary outcomes we use the exact McNemar test, and when a family of such tests is reported we adjust the $p$-values with the Holm procedure within the family.

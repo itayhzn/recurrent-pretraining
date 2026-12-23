@@ -1,0 +1,101 @@
+\section{Experiment 4: What is the best extrapolation?}\label{sec:family}
+
+Polynomial extrapolation fixes the weights by assuming a smooth trajectory, and the assumption is false.
+That leaves open whether other weights do better.
+The trajectories may still contain a predictable component, for example a small drift in the direction of the last step, or structure that a different weighting of the last three states can exploit.
+Because \cref{eq:quadform} gives the error of every three-state extrapolation in closed form, we can settle this for the whole family at once, and \cref{eq:hind} tells us how far any member could go.
+
+\para{Hypothesis.}
+There exist fixed weights, fitted on calibration prompts, whose error ratio on test prompts is at most $0.85$ at a horizon of at least two for Huginn or at horizon one for the short models.
+A necessary condition is that the hindsight extrapolation satisfies the same bound.
+
+\para{Method.}
+At every anchor we recover the inner products $\ip{d}{v_t}$ and $\ip{d}{a_t}$ from the recorded errors as described after \cref{eq:quadform}, which determines $E(\beta,\gamma)$ for all $(\beta,\gamma)$.
+As a check on the reconstruction, we compare its value at a point that was not used to solve for the inner products, $(\beta,\gamma) = (k, k(k+1)/4)$, with the error of that extrapolation as recorded during the model run. The two agree to a relative error below $10^{-6}$ at every anchor.
+We then evaluate five extrapolations on the test anchors of \cref{sec:predict}.
+The \emph{calibrated} extrapolation minimizes the sum of $E(\beta,\gamma)^2/s_t^2$ over calibration anchors (\cref{alg:calib}). Dividing by the squared speed gives every anchor a comparable weight, since speeds vary by more than an order of magnitude along a trajectory.
+The \emph{damped linear} extrapolation does the same with $\gamma = 0$.
+The \emph{average of three} and the \emph{hindsight} extrapolation are defined in \cref{sec:extrap}. The hindsight error is the residual of projecting $d$ onto the plane of $v_t$ and $a_t$, computed per anchor from the same scalars.
+Weights are fitted separately for each horizon.
+
+\begin{algorithm}[t]
+\caption{Calibrated three-state extrapolation for horizon $k$, from scalars recorded at calibration anchors.}
+\label{alg:calib}
+\begin{algorithmic}[1]
+\Require for each calibration anchor $j$: errors $E_0, E_{\mathrm{lin}}, E_{\mathrm{quad}}$, speed $s$, acceleration norm $\alpha = \norm{a_t}$, and $\nu = \ip{v_t}{a_t}$
+\Ensure weights $(w_0, w_1, w_2)$
+\State $\kappa \gets k(k+1)/2$
+\For{each anchor $j$}
+  \State $p_j \gets \bigl(E_0^2 + k^2 s^2 - E_{\mathrm{lin}}^2\bigr) / (2k)$ \Comment{$p = \ip{d}{v_t}$}
+  \State $q_j \gets \bigl(E_0^2 + k^2 s^2 + \kappa^2\alpha^2 - 2k p_j + 2k\kappa\nu - E_{\mathrm{quad}}^2\bigr) / (2\kappa)$ \Comment{$q = \ip{d}{a_t}$}
+  \State $\omega_j \gets 1/s^2$
+\EndFor
+\State solve $\begin{pmatrix} \sum_j \omega_j s_j^2 & \sum_j \omega_j \nu_j \\ \sum_j \omega_j \nu_j & \sum_j \omega_j \alpha_j^2 \end{pmatrix} \begin{pmatrix} \beta \\ \gamma \end{pmatrix} = \begin{pmatrix} \sum_j \omega_j p_j \\ \sum_j \omega_j q_j \end{pmatrix}$
+\State \Return $(1 + \beta + \gamma,\; -\beta - 2\gamma,\; \gamma)$
+\end{algorithmic}
+\end{algorithm}
+
+To ask whether a longer memory would change the answer, we use the states recorded at the last prompt position for 48 prompts per model (the same states as in \cref{sec:resolution}) and fit extrapolations with memory $m$ from one to eight by weighted least squares in the form of \cref{eq:velform}, with two-fold cross-fitting over prompts so that each prompt is evaluated with weights fitted on the other half.
+The hindsight extrapolation is computed per anchor by least squares.
+Two caveats apply to this analysis.
+The state is a single position, not the all-position state of \cref{tab:models}, so its ratios are not comparable in level with the three-state results.
+For the short models and CODI, anchors with enough history exist only in trajectories that run beyond the native budget.
+
+\para{Results.}
+\Cref{tab:weights} lists the fitted weights and error ratios, and \cref{fig:landscape} shows the error ratio over the whole $(\beta,\gamma)$ plane at horizon one.
+
+For Huginn the calibrated extrapolation is better than persistence: its error ratio at horizon one is \CalHugKOne{}, an error reduction of \CalRedHugKOne\%, and it has the smaller error at \CalWinHugKOne\% of anchors (\cref{tab:weights}).
+The fitted weights are \CalWeightsHugKOne{}.
+In the parameterization of \cref{eq:bg} they describe a short step: the damped linear extrapolation has $\beta^\star = \CalBetaHugKOne$ at horizon one (\cref{tab:weights}), about a fifth of the last velocity, where linear extrapolation would take all of it.
+This value is what the geometry of \cref{sec:predict} implies: by \cref{prop:damped} the best velocity weight at horizon one is $\beta^\circ = r\cos\theta$, whose per-prompt median averages \ProjHug{} for Huginn (\cref{tab:geometry}).
+The gain does not survive longer horizons: the error ratio is \CalHugKTwo{} at horizon two and \CalHugKFour{} at horizon four, and the fitted velocity weight falls to $\beta^\star = \CalBetaHugKFour$ at horizon four (\cref{tab:weights}), so that four steps ahead the last velocity carries no usable information about the displacement.
+The hindsight extrapolation bounds the family at \HindHugKOne{} at horizon one and \HindHugKTwo{} at horizon two (\cref{tab:weights}).
+At horizons of two or more, where our threshold applies for Huginn, even weights chosen per anchor with knowledge of the answer reduce the error by only \HindRedHugKTwo\% (\cref{tab:weights}), so the 15\% threshold is out of reach for every three-state extrapolation.
+
+For Ouro and Dory there is nothing to find.
+The calibrated error ratios are \CalOuroKOne{} and \CalDoryKOne{}, and the hindsight ratios are \HindOuroKOne{} and \HindDoryKOne{} (\cref{tab:weights}): the next displacement is nearly orthogonal to the plane spanned by the last two velocities, so no weighting of the last three states predicts it.
+In \cref{fig:landscape} the region with $\rho < 1$ is absent or confined to the immediate neighborhood of persistence in these two panels.
+
+CODI is the one case in which an extrapolation clears the threshold, and it does so for the reason \cref{sec:resolution} gives.
+The calibrated weights are \CalWeightsCodiProsKOne{} on ProsQA, which is the average of three to within fitting noise, with an error ratio of \CalCodiProsKOne{} and an error reduction of \CalRedCodiProsKOne\%. On PrOntoQA the ratio is \CalCodiProntoKOne{} (\cref{tab:weights}).
+\Cref{prop:jitter} predicts exactly this optimum and a ratio of $0.82$ for jitter around a fixed point.
+The average succeeds by removing noise from a state that is no longer moving, which is a form of denoising and does not save a transition that was doing work; \cref{sec:fidelity} showed that these thoughts can be removed without loss.
+
+\begin{table}[t]
+\centering
+\caption{The three-state extrapolation family on test prompts, by horizon $k$. Columns: calibrated weights from \cref{alg:calib}. The fitted velocity weight $\beta^\star$ of the damped linear extrapolation. Error ratios $\rho$ of the damped linear, calibrated, average-of-three, and hindsight extrapolations; and the percentage of anchors at which the calibrated extrapolation has a smaller error than persistence. Brackets are 95\% intervals over prompts. The hindsight column is a ceiling for every three-state extrapolation. Only for Huginn at horizon one, and for CODI through averaging, does any member improve on persistence by more than 5\%.}
+\label{tab:weights}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/family}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_landscape}
+\caption{Error ratio $\rho$ of every three-state extrapolation $h_t + \beta v_t + \gamma a_t$ at horizon one, on test prompts. Color encodes $\rho$ on a logarithmic scale that diverges at $\rho = 1$ (blue: better than persistence, red: worse). The solid contour is $\rho = 1$ and the dashed contour, where present, is the usefulness threshold $\rho = 0.85$. White markers are the named members of \cref{tab:family} and the star is the calibrated extrapolation. The region that improves on persistence is a small neighborhood that excludes linear and quadratic extrapolation in every model, and it reaches the threshold only for CODI, around the average of three (values in \cref{tab:weights}).}
+\label{fig:landscape}
+\end{figure}
+
+\Cref{fig:memory} and \cref{tab:memory} show the effect of memory.
+For Huginn at horizon one, the best calibrated extrapolation uses \MemHugBestMKOne{} states and has an error ratio of \MemHugBestCalKOne{}, against \MemHugCalThreeKOne{} with three states of the same last-position trajectories. The hindsight ratio with eight states is \MemHugHindEightKOne{} (\cref{tab:memory}).
+At horizon two the best calibrated ratio is \MemHugBestCalKTwo{} (\cref{tab:memory}).
+The improvement arrives when the fifth state is added and not before, which may indicate a weak component of the motion that repeats with a period of about four loops. We did not investigate it further.
+For CODI, longer memory helps in the way \cref{prop:jitter} predicts for averaging: with eight states the calibrated ratio is \MemCodiProsCalEight{} on ProsQA, against a predicted $\sqrt{(1+1/8)/2} = 0.75$ (\cref{tab:memory}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_memory}
+\caption{Error ratio $\rho$ at horizon one as a function of the number $m$ of past states an extrapolation may use, for states at the last prompt position. The solid green line is the extrapolation with weights fitted on the other half of the prompts, the dashed violet line is the hindsight extrapolation (a lower bound for any weights), bands are 95\% intervals over prompts, the gray line is persistence, and the dotted line is the threshold $\rho = 0.85$. Panels marked $\ddagger$ use trajectories that run beyond the native budget. Fitted weights never reach the threshold for the recurrent-depth models (values in \cref{tab:memory}).}
+\label{fig:memory}
+\end{figure}
+
+\para{Takeaway.}
+The search over the family turns the negative result of \cref{sec:predict} into a bounded one.
+For Huginn, a tenth of the one-step error is predictable from the last three states, by taking about a fifth of a step in the direction of the last velocity, and the predictable fraction shrinks to a few percent within two to four steps.
+For Ouro and Dory nothing is predictable from three states.
+For CODI the only thing an extrapolation can do is suppress jitter.
+The ceiling shows that these are properties of the trajectories and not of our choice of weights: at the horizons that would save meaningful compute, no three-state extrapolation can meet the threshold, and more memory does not change this for calibrated weights.
+A one-step gain of 10\% is also small relative to what a jump must deliver, since \cref{prop:auto} says that the alternative with a ratio of one costs nothing to implement.
+\Cref{sec:visible} writes the calibrated extrapolation into Huginn and measures its effect on the output.

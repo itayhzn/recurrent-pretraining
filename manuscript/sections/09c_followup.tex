@@ -1,0 +1,398 @@
+\section{Follow-up experiments on Huginn}\label{sec:followup}
+
+The first seven experiments end with a list of questions that they could not answer.
+This section takes up eight of them on Huginn, the one model in the study with a trajectory long enough to ask them: whether a different target, different weights, or a different part of the state rescues extrapolation (Experiments 9 to 12), why the trajectory turns (Experiment 13), and what training changes (Experiments 14 and 15).
+Experiment 16 asks whether the geometry carries information about the task.
+All experiments are evaluated on GSM8K with the splits of \cref{sec:tasks}. Experiment 14 also trains on other problems, and Experiment 16 adds synthetic problems. All intervals are over prompts as in \cref{sec:stats}.
+Following \cref{sec:floor}, we report the trajectory analyses in both precisions and treat the 32-bit numbers as the property of the model and the 16-bit numbers as the property of its reference configuration.
+The experiments that train (14 and 15) and Experiment 16 were run in 16-bit arithmetic only.
+Throughout this section, \emph{calibrated} weights are fitted by least squares on calibration prompts, with each anchor weighted by the inverse squared length of its last step as in \cref{alg:calib}, and $m$ is the number of states an extrapolation uses.
+
+\subsection{Experiment 9: Can the final state be predicted from the first half of the trajectory?}\label{sec:final}
+
+The earlier experiments predicted the state $k$ steps ahead.
+Fixed-point acceleration methods aim at the limit of the iteration instead, and for a contracting trajectory the limit could be easier to predict than the next state.
+
+\para{Hypothesis.}
+From the states up to loop 16, some extrapolation predicts the final state $h_T$ with an error at least 15\% below that of persistence, and reading out the predicted state raises agreement with the full-budget answer above that of a truncated run of equal cost.
+
+\para{Method.}
+Open loop, we use the prompt-pass trajectories of \cref{sec:floor}.
+For a start loop $t_0 \in \{8, 16, 24\}$ every predictor sees the states up to $h_{t_0}$ and predicts $h_T$, and its error is divided by $\norm{h_T - h_{t_0}}$, the error of persistence, which here is the error of truncating the budget at $t_0$.
+The predictors are linear extrapolation over the remaining $T - t_0$ loops, calibrated weights fitted for the target $h_T$ and the start loop, hindsight weights (\cref{sec:ceiling}) with a memory of up to all earlier states, Anderson mixing~\citep{anderson1965iterative} with four residuals, and a geometric extrapolation that measures the contraction ratio $q$ from the last two steps and adds the sum of the implied geometric series, $q/(1-q)$ times the last step.
+Closed loop, a run with budget $b$ executes $b$ loops, replaces the state by the predicted final state, and reads out. This is done on the prompt pass and for every generated token, with weights fitted for the prompt pass on the whole prompt state and for generated tokens on the states of single positions.
+The run costs the same number of transitions as truncation at $b$.
+We use \FuFinalClN{} test prompts under the direct protocol in both precisions and \FuCotN{} test prompts under the chain-of-thought protocol in 16-bit arithmetic.
+
+\para{Results.}
+\Cref{tab:final} gives the open-loop errors and \cref{tab:finalcl,tab:finalcot} the closed-loop outcomes.
+From loop 16, calibrated weights on eight states reach an error ratio of \FuFinalCalFp{} in 32-bit arithmetic and hindsight weights on all earlier states reach \FuFinalHindFp{} (\cref{tab:final}).
+At the last prompt position alone the hindsight ratio is \FuFinalHindLastFp{} (\cref{tab:final}).
+Linear extrapolation has \FuFinalLinFp{} times the error of persistence, and Anderson mixing and the geometric extrapolation are both worse than persistence (\cref{tab:final}).
+The two precisions agree at loops 8 and 16.
+In closed loop no predicted state improves on truncation: at 16 loops, agreement is \FuClTruncSixteenFp\% for truncation and \FuClCalSixteenFp\% with calibrated weights on five states in 32-bit arithmetic, a difference of \FuClDiffSixteenFp{} pp, and the difference at 24 loops is \FuClDiffTwentyFourFp{} pp (\cref{tab:finalcl}).
+Three of the 24 differences in \cref{tab:finalcl} have intervals that exclude zero, and all three are negative.
+Under the chain-of-thought protocol, accuracy at 16 loops is \FuCotTruncSixteen\% for truncation and \FuCotCalSixteen\% with the same weights (\cref{tab:finalcot}).
+
+\begin{table}[t]
+\centering
+\caption{Error of predicting Huginn's final state $h_T$ from the states up to a start loop, divided by the error of persistence (the state at the start loop, which is what truncation returns). Hindsight weights bound every extrapolation with the given memory. From loops 8 and 16 no predictor removes more than a tenth of the truncation error of the full state, the bound is lower for the last prompt position alone, and the methods that aim at the limit of the iteration are worse than persistence.}
+\label{tab:final}
+\small
+\input{tables/fu_final}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Closed loop, direct protocol, \FuFinalClN{} test prompts: Huginn runs the given number of loops, the state is replaced by a predicted final state, and the answer is read out. Agreement is with the answer of the 32-loop run in the same arithmetic, and the difference is to truncation at the same number of loops, paired within prompt. No predicted final state improves on truncation by a difference whose interval excludes zero, in either precision, and three are worse by such a difference.}
+\label{tab:finalcl}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_finalcl}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{The closed-loop experiment of \cref{tab:finalcl} under the chain-of-thought protocol (\FuCotN{} test prompts, 16-bit arithmetic; the 32-loop run has an accuracy of \FuCotFullAcc\%). The accuracy difference is to truncation at the same number of loops. Truncation at 24 loops has the accuracy of the full budget, and no predicted final state improves on truncation.}
+\label{tab:finalcot}
+\small
+\input{tables/fu_finalcot}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis fails for extrapolation.
+The first half of the trajectory contains about a twentieth of the remaining displacement in a form that fixed weights can extract, hindsight weights extract little more, and neither precision changes this (\cref{tab:final}).
+The final state is not a limit that the early steps point at: the path from loop 16 to loop 32 is as long and as bent as the earlier experiments suggested.
+The truncation rows of \cref{tab:finalcl} carry a second message. In 32-bit arithmetic, where no rounding floor limits agreement, truncation at 16 loops reproduces \FuClTruncSixteenFp\% of the full-budget answers and truncation at 24 loops \FuClTruncTwentyFourFp\%, so the second half of the budget still changes direct answers.
+
+\subsection{Experiment 10: Do weights computed at run time help?}\label{sec:runtime}
+
+Hindsight weights do better than calibrated weights (\cref{tab:memory}), which leaves room for weights that adapt to the trajectory at hand.
+Hindsight weights use the target and cannot be computed at run time.
+This experiment tests three ways of choosing weights from the past of the same trajectory.
+
+\para{Hypothesis.}
+Weights computed from the states of the current trajectory reach a lower error ratio than calibrated fixed weights with the same memory.
+
+\para{Method.}
+We use the trajectories of \cref{sec:floor}, anchors from loop 9 on, and horizons $k \in \{1, 2, 4\}$, and report the statistic of \cref{sec:predict}: per prompt, the median error over anchors divided by the median persistence error.
+\emph{Anderson mixing} treats the last $n$ steps as residuals of a fixed-point iteration, chooses the weights that sum to one and minimize the norm of the combined residual, and predicts the same combination of the corresponding states.
+\emph{Own-past weights} fit an extrapolation with memory $m$ by least squares on the earlier anchors of the same trajectory whose targets have already been computed.
+The \emph{geometric} extrapolation is that of \cref{sec:final}, applied to $k$ steps.
+Calibrated and hindsight weights with the same memory serve as reference.
+
+\para{Results.}
+\Cref{tab:runtime} gives the error ratios.
+At horizon one in 32-bit arithmetic, calibrated weights on three states reach \FuRunCalFp{}, own-past weights reach \FuRunOwnThreeFp{} on three states and \FuRunOwnFp{} on five, the geometric extrapolation reaches \FuRunGeoFp{}, and Anderson mixing with two residuals \FuRunAndersonFp{}, against a hindsight bound of \FuRunHindFp{} for eight states (\cref{tab:runtime}).
+In 16-bit arithmetic own-past weights are slightly better than calibrated weights at horizon one, with \FuRunOwnThreeBf{} against \FuRunCalBf{} on three states, and no better at horizons two and four (\cref{tab:runtime}).
+At horizon four, own-past weights on three states reach \FuRunOwnFourFp{} and calibrated weights on three states \FuRunCalFourFp{} in 32-bit arithmetic (\cref{tab:runtime}).
+
+\begin{table}[t]
+\centering
+\caption{Error ratio $\rho$ of extrapolations whose weights are fixed in advance (calibrated), chosen with knowledge of the target (hindsight), or computed from the same trajectory at run time (the lower block), for Huginn at anchors from loop 9 on (\FuCapNBf{} test prompts in 16-bit and \FuCapNFp{} in 32-bit arithmetic). In 32-bit arithmetic no run-time method is better than the calibrated weights at any horizon. In 16-bit arithmetic own-past weights are better by at most $0.02$ at horizon one and not at longer horizons. Anderson mixing is worse than persistence at every horizon.}
+\label{tab:runtime}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_runtime}}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis fails in 32-bit arithmetic and holds by a margin of at most $0.02$ in 16-bit arithmetic at horizon one.
+Where the trajectory is not limited by rounding, weights estimated from its own past are worse than weights fitted in advance.
+These methods therefore do not reach the gap between calibrated and hindsight weights. We read this as a sign that the best weights at one anchor say little about the best weights at the next.
+Anderson mixing assumes that the residuals of recent iterates span the error, which holds near the fixed point of a map with a few slow modes. \Cref{sec:jacobian} finds no such modes in the part of the transition it measures.
+
+\subsection{Experiment 11: Is a smaller state error visible in the output?}\label{sec:visible}
+
+The calibrated extrapolation of \cref{sec:family} had been found by reanalysis and never written into the model.
+\Cref{sec:function} predicts that its smaller error should change the output less than persistence does.
+
+\para{Hypothesis.}
+Replacing $h_{t+1}$ by a calibrated or hindsight extrapolation changes the output less than replacing it by $h_t$.
+
+\para{Method.}
+Under the direct protocol we run the prompt pass, replace the state $h_{t+1}$ for an anchor $t \in \{4, 8, 16, 24\}$, complete the budget, and decode.
+No loop is skipped, so the comparison isolates the effect of the state error from the effect of the cache.
+By \cref{prop:auto}, the run that writes $h_t$ ends in $h_{T-1}$ for every anchor, so the reference against which the other written states are measured is the removal of one loop from the budget.
+The written states include persistence, linear extrapolation, weights calibrated for the anchor loop, hindsight weights, the run-time methods of \cref{sec:runtime}, and two controls.
+The first control is the exact state plus a random direction as long as the error of the calibrated three-state extrapolation of \cref{sec:family}.
+The second is exact everywhere except in the \emph{output subspace}, the span of the gradients of the 16 largest next-token log-probabilities with respect to the state (defined in \cref{sec:subspace}), where it keeps the component of $h_t$.
+We report the state error relative to persistence, the percentage of answers that change, and the KL divergence between the distributions over the first answer token of the unmodified and the modified run, relative to the same divergence for persistence.
+The 16-bit runs cover \FuInjNBf{} test prompts and the 32-bit runs \FuInjNFp{} test prompts with a subset of the written states.
+
+\para{Results.}
+\Cref{tab:inject} pools the four anchors.
+In 16-bit arithmetic every written state changes between \FuInjFlipMinBf\% and \FuInjFlipMaxBf\% of the answers (\cref{tab:inject}), including the control that is exact outside the output subspace, whose state error is \FuInjCompErrBf{} of the persistence error and which changes \FuInjCompFlipBf\% of the answers against \FuInjPersFlipBf\% for persistence (\cref{tab:inject}).
+This is the share of changed answers that the rounding floor of \cref{sec:floor} produces, and it does not separate the predictors.
+The KL ratio of the first answer token separates only the two states with the largest errors, linear extrapolation and Anderson mixing, whose intervals lie above one (\cref{tab:inject}).
+The last two rows of \cref{tab:inject} repeat the exact-state jump of \cref{sec:function} on these prompts: skipping the loop and copying its cache entries changes \FuSkipExactFlip\% of the answers when the written state is exact, which is inside the same range.
+In 32-bit arithmetic the differences appear.
+Weights calibrated for the loop have a state error ratio of \FuInjCalErrFp{} and a KL ratio of \FuInjCalKlFp{}, and hindsight weights on eight states have \FuInjHindErrFp{} and \FuInjHindKlFp{} (\cref{tab:inject}).
+The effect is absent at loop 5 and present from loop 9 on: for the calibrated weights the KL ratio is \FuInjCalKlEightFp{} when the state after loop 9 is replaced, \FuInjCalKlSixteenFp{} after loop 17, and \FuInjCalKlTwentyFourFp{} after loop 25 (\cref{tab:injanchor}).
+The share of changed answers falls from \FuInjPersFlipFp\% for persistence to \FuInjCalFlipFp\% for the calibrated weights, a difference that \FuInjNFp{} prompts do not resolve (\cref{tab:inject}).
+Two controls qualify the result.
+A random error is no worse than an extrapolation error: the random control has a larger state error than the calibrated extrapolation, with a ratio of \FuInjRandErrFp{}, and a KL ratio of \FuInjRandKlFp{} (\cref{tab:inject}).
+The control that is exact outside the output subspace leaves the output unchanged, with \FuInjCompFlipFp\% of answers changed (\cref{tab:inject}).
+
+\begin{table}[t]
+\centering
+\caption{The state $h_{t+1}$ of Huginn's prompt pass is replaced by the state in the first column, pooled over anchors $t \in \{4, 8, 16, 24\}$, with no loop skipped. The state error ratio is relative to persistence, and the KL ratio is the divergence of the first answer token from the unmodified run, relative to the same divergence for persistence. In 16-bit arithmetic all written states change the same share of answers. In 32-bit arithmetic the extrapolations with a smaller state error have a smaller divergence, and a random error is no worse than an extrapolation error. The last two rows skip the loop as a jump does, and an exact state then changes as many answers as any written state. Empty cells were not run.}
+\label{tab:inject}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_inject}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{The 32-bit columns of \cref{tab:inject} by anchor (\FuInjNFp{} test prompts): the state after the given loop is replaced by an extrapolation from the earlier states. The benefit over persistence appears from loop 9 on. For hindsight weights it keeps growing to loop 25, and for calibrated weights the intervals at loops 17 and 25 overlap.}
+\label{tab:injanchor}
+\small
+\input{tables/fu_injanchor}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis holds in 32-bit arithmetic and cannot be tested in the reference configuration.
+The result extends the conclusion of \cref{sec:function} to errors smaller than that of persistence: among the extrapolations a smaller state error gives a smaller divergence of the output, and a random error is at least as benign as an extrapolation error.
+The benefit is largest at the later loops, where a written extrapolation has about half the output divergence of removing the loop (\cref{tab:injanchor}).
+This is a one-step result with no loop skipped. Whether jumps at those loops beat truncation in 32-bit arithmetic requires a closed-loop run that we did not make.
+The skipped-loop rows also reopen a conclusion of \cref{sec:function}: the answers that an exact-state jump changes were attributed to the copied cache entries, and in 16-bit arithmetic that share cannot be told apart from the share that any change to a state produces. We did not run the skipped-loop rows in 32-bit arithmetic.
+
+\subsection{Experiment 12: Is the part of the trajectory that the output depends on smoother?}\label{sec:subspace}
+
+The turning criterion of \cref{prop:turn} holds in any linear projection of the state.
+The full state has several hundred thousand coordinates and the output depends on few directions of it, so the trajectory could turn sharply in the full state and still move smoothly where it matters.
+
+\para{Hypothesis.}
+Projected onto the directions that determine the next-token distribution, consecutive steps turn by less than 60 degrees, and extrapolation in those directions beats persistence.
+
+\para{Method.}
+At the final state of the prompt pass we compute the gradients of the log-probabilities of the 16 most likely next tokens with respect to the whole prompt state.
+Their span is the \emph{output subspace}.
+We project the trajectory in two ways: with the gradients weighted by the square roots of the token probabilities, so that the squared length of a projected displacement approximates twice the KL divergence it causes (the Fisher metric), and with an orthonormal basis of the same span.
+A random subspace of the same dimension serves as control.
+We also follow the trajectory in the output itself, as the vector of next-token log-probabilities read out from each state, weighted by the final distribution or restricted to the 64 most likely tokens.
+In each of these coordinates we compute the turning angle, the error ratios of linear, calibrated, and hindsight extrapolation on three states at horizon one for anchors from loop 3 on, and in the output the divergence of each readout from the final one.
+
+\para{Results.}
+\Cref{tab:subspace} gives the geometry by coordinates.
+In 32-bit arithmetic the turning angle is \FuAngFullFp{} degrees in the full state, \FuAngFisherFp{} in the output subspace under the Fisher metric, and \FuAngOrthoFp{} with the orthonormal basis, against \FuAngRandomFp{} in the random subspace (\cref{tab:subspace}).
+The calibrated extrapolation reaches $\rho = $ \FuCalFullFp{} in the full state and \FuCalFisherFp{} in the output subspace (\cref{tab:subspace}).
+Under the Fisher metric the hindsight bound in the output subspace is lower than in the full state, \FuHindFisherFp{} against \FuHindFullFp{}, and with the orthonormal basis it is not (\cref{tab:subspace}).
+The log-probabilities turn about as much as the output subspace in 32-bit arithmetic and by more than 90 degrees in 16-bit arithmetic (\cref{tab:subspace}).
+Extrapolating them directly, which we evaluated in 16-bit arithmetic only, does not work: linear extrapolation gives a smaller divergence from the true next readout than persistence on \FuLogpLinWinPct\% of prompts (\cref{tab:logp} in the appendix).
+\Cref{tab:converge} follows the readout of the prompt pass, which determines the first generated token.
+Its top token equals the final one on \FuTopTwelveFp\% of prompts at loop 12 and on \FuTopTwentyFp\% at loop 20 in 32-bit arithmetic (\cref{tab:converge}).
+
+\begin{table}[t]
+\centering
+\caption{Geometry of Huginn's prompt-pass trajectory in different coordinates, at horizon one for anchors from loop 3 on (\FuCapNBf{} test prompts in 16-bit and \FuCapNFp{} in 32-bit arithmetic): turning angle $\theta$ and error ratios $\rho$ of linear, calibrated, and hindsight extrapolation on three states. Pooled over these anchors, the trajectory turns more sharply in the output subspace than in the full state or in a random subspace, and fixed weights gain less there.}
+\label{tab:subspace}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_subspace}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Huginn's output along the trajectory: the readout of the state after each loop of the prompt pass against the readout of the final state, as KL divergence of the next-token distribution and as the percentage of prompts with the same most likely token. This readout, which determines the first generated token, settles between loops 12 and 20. Full answers keep changing with the budget beyond loop 20 (\cref{tab:finalcl}).}
+\label{tab:converge}
+\small
+\input{tables/fu_converge}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis fails.
+Pooled over anchors, the trajectory in the output subspace is rougher than the state as a whole, and extrapolation gains less there.
+Two qualifications apply. The output subspace is defined by the sensitivity of the readout at the final state, and an error confined to it at an intermediate loop leaves the output unchanged in 32-bit arithmetic (\cref{tab:inject}), so it describes where the readout looks at the end and not which directions of an intermediate state matter.
+The readout of the prompt pass settles between loops 12 and 20 (\cref{tab:converge}), so the first generated token is decided before the trajectory becomes predictable, while the full answer still depends on the later loops (\cref{tab:finalcl}).
+
+\subsection{Experiment 13: Why do consecutive steps turn? The local Jacobian}\label{sec:jacobian}
+
+The first seven experiments measured that consecutive steps turn sharply and did not measure why.
+An earlier version of \cref{sec:picture} read the turning angle and the speed ratio as the signature of a symmetric Jacobian with a broad spectrum whose modes alternate in sign from step to step. That reading was never tested, and this experiment replaces it.
+We call a direction along which a displacement shrinks by little per loop, an eigenvalue of the Jacobian close to one, a \emph{slow mode}. A measured spectrum shows whether there are slow modes that Anderson mixing or a subspace method could use.
+
+\para{Hypothesis.}
+The transition is close to its linearization along the trajectory, and the turning angle follows from the Jacobian. A few slow modes carry the late motion.
+
+\para{Method.}
+All measurements are taken in 32-bit arithmetic on \FuJacN{} test prompts at loops 1, 2, 4, 8, 12, 16, 24, and 31.
+For the full prompt state we estimate the product of the Jacobian $J$ with the last step $v$ by central differences and compare the cosine between $v$ and $Jv$ with the measured cosine between consecutive steps. The \emph{linearization error} is $\norm{v^{+} - Jv} / \norm{v^{+}}$, where $v^{+}$ is the next step.
+Four random directions $u$ per state give $\ip{u}{Ju}/\norm{u}^2$, which estimates the mean diagonal entry of $J$, and the gain $\norm{Ju}/\norm{u}$ on a generic direction.
+For the last prompt position we compute the full Jacobian of the map from the position's state to its next state with the other positions held fixed, a matrix of size $5280 \times 5280$, by central differences, and from it the eigenvalues, the singular values, and the eigenvalues of the symmetric part.
+The largest modulus of an eigenvalue is the \emph{spectral radius}.
+We call a matrix \emph{non-normal} when its eigenvectors are far from orthogonal. Such a matrix can stretch some directions in one application although all its eigenvalues are smaller than one in modulus, and a largest singular value far above the spectral radius is the sign of it.
+We also compute the share of the squared next step of that position that its own state causes, the rest being caused by the motion of the earlier positions.
+
+\para{Results.}
+\Cref{tab:jacobian} and \cref{fig:jacobian} summarize the measurements.
+From loop 8 on, the linearization reproduces the turn: at loop 16 the measured cosine is \FuJacCosActual{} and the linearized one \FuJacCosLinear{}, with a linearization error of \FuJacLinErrMid{} (\cref{tab:jacobian}).
+At loop 2 the linearization error is \FuJacLinErrEarly{}, so the first steps are not described by a linear map.
+The Jacobian of the last position has a spectral radius of \FuJacRadius{} at loop 16 and of at most \FuJacRadiusMax{}, at loop 4, and none of the \FuJacCount{} measured Jacobians has an eigenvalue outside the unit circle (\cref{tab:jacobian}).
+Its eigenvalues fill a disc around the mean diagonal entry, \FuJacDiag{}, with a median modulus of \FuJacMedAbs{} and a share of \FuJacNegShare{} with a negative real part (\cref{tab:jacobian,fig:jacobian}).
+The matrix is non-normal: its largest singular value is \FuJacSvMax{} against a spectral radius of \FuJacRadius{} (\cref{tab:jacobian}).
+For a random direction $u$ of the full state, the measured $\ip{u}{Ju}/\norm{u}^2$ is \FuJacRandMu{} and the gain $\norm{Ju}/\norm{u}$ is \FuJacRandGain{} (\cref{tab:jacobian}), so a generic direction is turned by the angle whose cosine is the ratio of the two, about \FuJacRandAngle{} degrees.
+The position's own state causes \FuJacSelfMid{} of the squared length of its next step at loop 16 (\cref{tab:jacobian}).
+The single-position spectrum does not account for the late speed of the full state: at loop 31 the full-state step shrinks by a factor of \FuRatioLateFp{} per loop (\cref{fig:precision}), more slowly than a spectral radius of \FuJacRadiusLate{} at that loop (\cref{tab:jacobian}) would give in the long run.
+
+\begin{table}[t]
+\centering
+\caption{Linearization of Huginn's transition along the prompt-pass trajectory (\FuJacN{} test prompts, 32-bit arithmetic). Top, full state: cosine between consecutive steps as measured and as predicted by the Jacobian $J$ applied to the last step, the relative error of that prediction, and for a random direction $u$ the component of $Ju$ along $u$ and the gain. Bottom, the Jacobian of the last prompt position with the other positions held fixed: spectral radius, median modulus of the eigenvalues, share of eigenvalues with a negative real part, largest and median singular value (s.v.), mean diagonal entry, and the share of the squared next step that the position's own state causes. No eigenvalue of the \FuJacCount{} measured Jacobians lies outside the unit circle, and the largest singular value is several times the spectral radius, so the matrix is non-normal.}
+\label{tab:jacobian}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_jacobian}}
+
+\vspace{6pt}
+\adjustbox{max width=\textwidth}{\input{tables/fu_jacobian_last}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_jacobian}
+\caption{The Jacobian of Huginn's transition at the last prompt position, for six prompts at loops 2, 8, and 24. Top: eigenvalues in the complex plane with the unit circle. Bottom: eigenvalues of the symmetric part, for all directions (gray) and weighted by the squared component of the current step in each eigendirection (orange). The eigenvalues fill a disc around a small positive center and stay inside the unit circle. The symmetric part has eigenvalues well beyond $\pm 1$, the mark of a non-normal matrix. Early steps lie in directions that the symmetric part reverses, and late steps in directions that it preserves.}
+\label{fig:jacobian}
+\end{figure}
+
+\para{Takeaway.}
+The first half of the hypothesis holds, and we find no support for the second.
+After the first few loops the linearization describes the step, and the turn is a generic property of the linearized map: a random direction keeps about a quarter of its length along itself and acquires a larger component across it (\cref{tab:jacobian}).
+In the Jacobian of a single position no eigenvalue comes closer to one than the spectral radius of \FuJacRadiusMax{} at loop 4 (\cref{tab:jacobian}).
+Within a position's own dynamics there is therefore no low-dimensional subspace in which the state drifts steadily, which is the structure that Anderson mixing, a longer memory, and the output subspace would each have needed.
+The measurement has a limit that matters for this conclusion. It covers one position with the others held fixed, the full state contracts more slowly than that block's spectral radius, and a non-normal map can sustain motion that its eigenvalues do not show. Slow modes of the coupled map over all positions are not excluded.
+We read the gradual straightening of the 32-bit trajectory (\cref{fig:precision}) in the same terms: repeated application of the map leaves the step in the directions it shrinks least, where consecutive steps are more aligned.
+The earlier reading is retired in one respect and kept in another. The spectrum is broad, as it assumed. Only a small share of the eigenvalues has a negative real part, so the turning comes from rotation and non-normality and not from modes that alternate in sign.
+
+\subsection{Experiment 14: Can a learned predictor beat the hindsight bound?}\label{sec:learned}
+
+The hindsight bound limits predictors that are linear in the past states.
+The transition itself is a deterministic function of the state, so a nonlinear predictor is limited only by its capacity.
+This experiment leaves the training-free scope to measure how much of the next step a small trained network recovers.
+
+\para{Hypothesis.}
+A predictor trained on Huginn's trajectories reaches a lower error ratio than hindsight weights, and access to the prompt embedding improves it.
+
+\para{Method.}
+Huginn stays frozen in 16-bit arithmetic.
+A predictor receives, for every prompt position, the current state, the last two steps, the loop index, and the embedding that the model injects at every loop, and it outputs the displacement to the target, which is $h_{t+1}$, $h_{t+4}$, or $h_T$.
+We compare three architectures: one weight per coordinate on each of the last two steps; a network applied to each position separately, with two hidden layers of width 2048; and a causal transformer over positions with four layers of width 1024.
+An ablation removes the embedding from the transformer's input.
+The loss is the squared prediction error divided by the squared persistence error.
+Training trajectories are generated online from the GSM8K calibration prompts, the SVAMP problems, and 1{,}500 newly sampled synthetic problems, under both protocols and with random initial states, for 60 to 70 minutes on one GPU (20 minutes for the per-coordinate weights).
+The predictors are evaluated on the prompt pass of \FuLearnN{} GSM8K test prompts at all anchors from loop 3 on, with the statistic of \cref{sec:runtime}.
+
+\para{Results.}
+\Cref{tab:learned} gives the error ratios.
+At horizon one the transformer reaches $\rho = $ \FuLearnTfm{} on the full state and \FuLearnTfmLast{} at the last prompt position, against \FuLearnCal{} for calibrated weights and a hindsight bound of \FuLearnTfmHindEight{} for eight states (\cref{tab:learned}).
+Without the embedding it reaches \FuLearnTfmNoCtx{}, and the network that sees one position at a time reaches \FuLearnMlp{} (\cref{tab:learned}).
+Per-coordinate weights reach \FuLearnDiag{}, no better than three scalar weights.
+At horizon four the transformer reaches \FuLearnTfmFour{} against a bound of \FuLearnTfmFourHindEight{}, and for the final state \FuLearnTfmFinal{} against \FuLearnTfmFinalHindEight{} (\cref{tab:learned}).
+
+\begin{table}[t]
+\centering
+\caption{Error ratio $\rho$ of learned predictors of Huginn's future state on \FuLearnN{} GSM8K test prompts (16-bit arithmetic), with the calibrated extrapolation and the hindsight bounds for the same target. The horizon is $k$, and the last row predicts the final state. Nonlinear predictors with about 2\% of Huginn's parameters fall below the hindsight bound of the linear family in the same arithmetic. The prompt embedding and the attention over positions contribute almost nothing.}
+\label{tab:learned}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_learned}}
+\end{table}
+
+\para{Takeaway.}
+The first half of the hypothesis holds and the second fails.
+In 16-bit arithmetic a nonlinear function of a position's own recent states predicts the next state better than any weighting of those states could, which is consistent with \cref{sec:jacobian}: most of a position's next step is caused by its own state.
+The comparison is within 16-bit arithmetic. In 32-bit arithmetic the linear family itself does better at late loops (\cref{tab:bands}), and we did not train a predictor there.
+The predictor is in effect a cheap, partial copy of the transition, and seeing the prompt adds nothing because the state already encodes it.
+The best error ratio, \FuLearnTfm{} (\cref{tab:learned}), leaves most of the step unpredicted, and we did not run the predictor in closed loop, so this experiment establishes that the bound of the linear family can be beaten and not that the model can be accelerated this way.
+
+\subsection{Experiment 15: Can fine-tuning make Huginn tolerate fewer loops?}\label{sec:finetune}
+
+\Cref{prop:turn} states the condition under which a trajectory can be extrapolated, and a condition can be trained for.
+A second and more direct route is to train the model to take larger steps.
+
+\para{Hypothesis.}
+A short fine-tuning run either makes consecutive steps turn by less than 60 degrees while preserving the output, or lets a run with a reduced budget reproduce the output of the original model at the full budget.
+
+\para{Method.}
+We add low-rank adapters of rank 64 to the attention and feed-forward weights of the four recurrent blocks and to the layer that injects the embedding, about 26 million trainable parameters, and train them for 95 minutes with the original model as teacher.
+In the \emph{distillation} arms, one transition of the fine-tuned model is trained to reproduce $n$ transitions of the original model from the same state, for $n = 2$ or $n = 4$, and the output after $T/n$ transitions is trained to match the original output after $T$.
+In the \emph{turning penalty} arm, the loss is one minus the cosine between consecutive steps, plus a term that keeps each transition close to the original one and the same output term.
+We evaluate the direct protocol on \FuFtDirN{} test prompts by agreement with the original model at 32 loops, and the chain-of-thought protocol on \FuFtCotN{} test prompts by accuracy, in both cases against the original model at the same reduced budget.
+Each arm was trained once.
+
+\para{Results.}
+\Cref{tab:finetune} gives the outcomes.
+Under the direct protocol at 8 loops, agreement rises from \FuFtTwoDirOrigEight\% for the original model to \FuFtTwoDirEight\% after two-step distillation, a difference of \FuFtTwoDirDiffEight{} pp, and to \FuFtFourDirEight\% after four-step distillation (\cref{tab:finetune}).
+The gain does not extend to 16 loops, where the difference is \FuFtTwoDirDiffSixteen{} pp and \FuFtFourDirDiffSixteen{} pp for the two arms, and it has a price at the full budget, where the fine-tuned models agree with the original on \FuFtTwoFull\% and \FuFtFourFull\% of prompts (\cref{tab:ftgeom}).
+Under the chain-of-thought protocol the gain disappears: at 8 loops the accuracy difference to the original model is \FuFtTwoCotDiffEight{} pp for two-step and \FuFtFourCotDiffEight{} pp for four-step distillation (\cref{tab:finetune}).
+The turning penalty does what it was trained to do.
+The turning angle of the prompt pass falls from \FuFtOrigAngle{} to \FuFtTurnAngle{} degrees and the error ratio of linear extrapolation from \FuFtOrigLin{} to \FuFtTurnLin{} (\cref{tab:ftgeom}).
+The model no longer works: its chain-of-thought accuracy at 16 loops is \FuFtTurnCotSixteen\% against \FuFtTurnCotOrigSixteen\% (\cref{tab:finetune}).
+Distillation moved the geometry the other way, to turning angles of \FuFtTwoAngle{} and \FuFtFourAngle{} degrees for the two arms (\cref{tab:ftgeom}).
+
+\begin{table}[t]
+\centering
+\caption{Huginn after a short fine-tuning run with low-rank adapters, against the original model at the same number of loops. Direct protocol (\FuFtDirN{} test prompts): agreement with the answer of the original model at 32 loops. Chain-of-thought protocol (\FuFtCotN{} test prompts): accuracy. Differences are paired within prompt. Distillation raises direct agreement at 8 loops and does not raise chain-of-thought accuracy at any budget. The turning penalty destroys the model's function. The turning-penalty arm was not evaluated at 8 loops under the direct protocol. The original model was rerun with each arm, and its values differ slightly between arms, as repeated 16-bit runs do (\cref{sec:floor}).}
+\label{tab:finetune}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_finetune}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{The fine-tuned models at the full budget of 32 loops on the prompt pass (\FuFtDirN{} test prompts, direct protocol): agreement with the answer of the original model, turning angle, and error ratio of linear extrapolation at horizon one. The turning penalty brings the trajectory into the region where linear extrapolation beats persistence, at the price of the model's output. Distillation makes the trajectory turn more.}
+\label{tab:ftgeom}
+\small
+\input{tables/fu_ftgeom}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis fails for this recipe.
+The experiment separates two things that the question had joined.
+The geometry can be trained: a penalty on turning brings the trajectory inside the region where linear extrapolation beats persistence.
+Keeping the function while doing so is the hard part, and one short run with one weighting of the loss terms did not achieve it.
+Distillation of several transitions into one raises the agreement of direct answers at 8 loops, where the original model agrees with its full-budget answer on a quarter of the prompts, and at no larger budget, and it does not help a chain of thought (\cref{tab:finetune}).
+It lowers agreement at the full budget and makes the trajectory rougher (\cref{tab:ftgeom}), so fewer loops and extrapolation of loops are opposed goals in this recipe.
+The scope of the negative result is one seed, one adapter rank, and 95 minutes of training.
+
+\subsection{Experiment 16: Does the geometry say something about the problem?}\label{sec:task}
+
+The turning angle and the speed are measured reliably and predict the size of the next step (\cref{sec:select}).
+If they also reflected the difficulty of a problem or the correctness of the answer, they would be useful for allocating the budget even though they are not useful for extrapolation.
+
+\para{Hypothesis.}
+Features of the trajectory predict whether Huginn's answer is correct better than the length of the text and the confidence of the output do, and they vary with the number of arithmetic operations a problem needs.
+
+\para{Method.}
+Under the chain-of-thought protocol we record, for \FuTaskNGsm{} GSM8K prompts and \FuTaskNSyn{} synthetic problems with one to six operations, the trajectory of the prompt pass and the trajectory of every generated token at its own position.
+From each trajectory we compute the cosines of consecutive steps (mean, early, and late), the late step size, the straightness of the path (net displacement over path length), the share of the path that remains after loops 8 and 16, and for generated tokens the loop at which the state comes within 10\% of its final value. Token features are aggregated over the generated text by mean, maximum, and minimum.
+The reference features are the lengths of the prompt and of the generated text, and the confidence of the output (the mean and minimum log-probability of the generated tokens and the mean and maximum entropy).
+We predict correctness with a logistic regression under five-fold cross-validation, repeated five times, and report the area under the ROC curve (AUROC).
+On the synthetic problems we report the Spearman correlation of single features with the number of operations, and the partial correlation given the length of the prompt.
+All measurements are in 16-bit arithmetic.
+
+\para{Results.}
+Huginn answers \FuTaskAccGsm\% of the GSM8K prompts and \FuTaskAccSyn\% of the synthetic problems correctly (\cref{tab:task}).
+On GSM8K, length and confidence together predict correctness with an AUROC of \FuTaskBase{}, the geometry alone with \FuTaskGeo{}, and adding the geometry to length and confidence changes the AUROC by \FuTaskAdd{} (\cref{tab:task}).
+On the synthetic problems the interval of the same difference, \FuTaskAddSyn{}, also includes zero (\cref{tab:task}).
+One comparison on the synthetic problems does separate: the geometry of the generated tokens alone reaches an AUROC of \FuTaskTokSyn{} against \FuTaskBaseSyn{} for length and confidence, a difference of \FuTaskTokSynDiff{} (\cref{tab:task}). With an accuracy of \FuTaskAccSyn\% (\cref{tab:task}) this comparison rests on about thirty incorrect answers.
+Single features correlate strongly with the number of operations, for example the straightness of the prompt pass with \FuTaskStraightRaw{}, but the number of operations is almost a function of the prompt length in this benchmark, and given the prompt length the same correlation is \FuTaskStraightPartial{} (\cref{tab:taskfeat}).
+Four of the seven geometric features in \cref{tab:taskfeat} keep a correlation whose interval excludes zero given the prompt length. The largest are two features of the generated tokens, the mean cosine of consecutive steps with \FuTaskTokCosPartial{} and the late step size with \FuTaskTokSpeedPartial{} (\cref{tab:taskfeat}).
+Within a prompt, the tokens whose steps are more aligned are the less confident ones: the mean Spearman correlation between a token's mean cosine and its log-probability is \FuTaskWithinCos{} on GSM8K (\cref{tab:tasktoken} in the appendix).
+
+\begin{table}[t]
+\centering
+\caption{Predicting whether Huginn's chain-of-thought answer is correct, from the length of the text, the confidence of the output, and the geometry of the latent trajectories: cross-validated AUROC of a logistic regression, and the difference to the model with length and confidence. On GSM8K the geometry carries about as much information about correctness as the length does and adds nothing reliable to length and confidence. On the synthetic problems the geometry of the generated tokens is the best single group, with wide intervals.}
+\label{tab:task}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_task}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Selected single features of Huginn's trajectories: AUROC for a correct answer on GSM8K (\FuTaskNGsm{} prompts), Spearman correlation with the number of operations on the synthetic problems (\FuTaskNSyn{} problems), and the partial correlation given the prompt length. Most of the raw correlation with the number of operations is a correlation with the length of the prompt.}
+\label{tab:taskfeat}
+\small
+\adjustbox{max width=\textwidth}{\input{tables/fu_taskfeat}}
+\end{table}
+
+\para{Takeaway.}
+The hypothesis fails in its useful form.
+The geometry is not noise with respect to the task, but on GSM8K what it knows about correctness is already contained in the length of the generation and the confidence of the output, and most of what it appears to know about difficulty is the length of the prompt.
+The one exception is the geometry of generated tokens on the synthetic problems, a result with a lower interval bound close to zero that needs a larger sample before it is relied on.
+The effects that survive the control are small, and the largest concern generated tokens, which is where a per-token budget would act.
+These features include late-loop quantities that \cref{sec:floor} shows to be dominated by rounding in 16-bit arithmetic, so the experiment bounds what the reference configuration offers and not what the dynamics contain.

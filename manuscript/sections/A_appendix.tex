@@ -1,0 +1,144 @@
+\section{Full result tables}\label{app:tables}
+
+This appendix contains the complete tables behind the summaries in the main text.
+All intervals are 95\% intervals over prompts as defined in \cref{sec:stats}.
+
+\subsection{Accuracy by budget}
+
+\input{tables/accuracy_budget}
+
+\subsection{Extrapolation error in every recorded setting}
+
+\Cref{tab:e1robust} repeats the analysis of \cref{sec:predict} for every benchmark, state definition, and budget for which trajectories were recorded.
+``All positions'' is the state of \cref{tab:models}; ``last position'' uses only the vector at the final prompt position; ``last position, direction'' normalizes that vector to unit length (recorded for Dory, whose hidden states are normalized by design); ``latent thought'' is the CODI state; and ``generated token'' is the state at the position of each generated token under Huginn's chain-of-thought protocol.
+
+\input{tables/e1_robust}
+
+\subsection{Memory of the extrapolation}
+
+\begin{table}[h]
+\centering
+\caption{Error ratio $\rho$ as a function of the number $m$ of past states used by an extrapolation, for states at the last prompt position (48 prompts per model; data of \cref{fig:memory}). ``Calibrated'' uses weights fitted on the other half of the prompts by two-fold cross-fitting and ``hindsight'' uses the best weights per anchor. Huginn is evaluated at its native budget of 32 loops; Ouro and Dory at 8 loops and CODI at 12 thoughts, beyond their native budgets, because shorter trajectories have no anchors with enough history. Calibrated weights with any memory stay above the threshold $\rho = 0.85$ for the recurrent-depth models.}
+\label{tab:memory}
+\scriptsize
+\input{tables/memory}
+\end{table}
+
+\subsection{Readout convergence and functional floor}
+
+\begin{table}[h]
+\centering
+\caption{Readout convergence on GSM8K (64 prompts per model): median KL divergence from the full-budget next-token distribution to the distribution read out after $t$ loops, and the percentage of prompts whose most likely token agrees with the full-budget one.}
+\label{tab:readout}
+\small
+\input{tables/e3_readout}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Functional floor on GSM8K (64 prompts per model). Rows with a loop index: isotropic Gaussian noise with a norm of 5\% of the state norm is added to $h_t$ and the recurrence continues to the full budget (three draws per prompt). The table gives the median over prompts of the mean KL divergence from the unperturbed readout and the percentage of runs whose most likely token changes. Last row of each block: one loop is deleted. By \cref{prop:auto} the result is the same for every loop and equals a run with budget $T-1$.}
+\label{tab:floor}
+\small
+\input{tables/e3_floor}
+\end{table}
+
+\subsection{Single-jump substitution}
+
+\begin{table}[h]
+\centering
+\caption{Single-jump substitution in Huginn at horizon $k=4$, with the step chosen separately for each prompt as the step of lowest or highest relative acceleration among steps 4 to 27 (96 prompts). Columns as in \cref{tab:e4huginn}. The second column gives the median and range of the chosen step. High relative acceleration occurs early, where injected errors are largest relative to the state and are nevertheless forgotten by the remaining loops.}
+\label{tab:strat}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_strat}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Predicted-block substitution in CODI on ProsQA (top) and PrOntoQA (bottom): after thought $t$, $k$ candidate states are fed as a block (\cref{alg:block}, no verification) for 384 prompts, pooled over the steps $t \in \{2, 3, 4\}$ with $t + k \le 5$. ``Endpoint only'' feeds the last predicted state and deletes the positions before it. The last row of each block runs $k$ fewer thoughts. The injected error is given in units of the recent speed $S_t$. No candidate changes more than a few percent of answers, the exact states included.}
+\label{tab:e4codi}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_codi_prosqa}
+\end{adjustbox}
+
+\vspace{4pt}
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e4_codi_prontoqa}
+\end{adjustbox}
+\end{table}
+
+\clearpage
+\input{tables/e4_mcnemar}
+
+\subsection{Closed loop}
+
+\begin{table}[h]
+\centering
+\caption{Closed-loop results for Ouro on GSM8K (128 test prompts, three repetitions), sorted by executed transitions. Columns as in \cref{tab:e5huginn}.}
+\label{tab:e5ouro}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_ouro}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Closed-loop results for Dory on GSM8K (128 test prompts, three repetitions), sorted by executed transitions. Columns as in \cref{tab:e5huginn}.}
+\label{tab:e5dory}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_dory}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Closed-loop results for CODI on ProsQA (top, \EfiveCodiprosqaN{} test prompts) and PrOntoQA (bottom, \EfiveCodiprontoqaN{} test prompts), three repetitions, sorted by the number of serial forward passes relative to the full budget. Other columns as in \cref{tab:e5huginn}. A predicted block replaces two serial passes by one pass over three positions (\cref{alg:block}); $\tau$ is the verification threshold in units of recent speed.}
+\label{tab:e5codi}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_codi_prosqa}
+\end{adjustbox}
+
+\vspace{4pt}
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_codi_prontoqa}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Closed-loop results for Huginn under the chain-of-thought protocol on GSM8K (\EfiveHuginnCotN{} test prompts, one repetition). Columns as in \cref{tab:e5huginn}. The sample is too small to distinguish the configurations.}
+\label{tab:e5cot}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_huginn_cot}
+\end{adjustbox}
+\end{table}
+
+\subsection{Follow-up experiments on Huginn}
+
+\Cref{tab:logp} supports \cref{sec:subspace} and \cref{tab:tasktoken} supports \cref{sec:task}.
+
+\begin{table}[h]
+\centering
+\caption{Extrapolation of Huginn's output instead of its state (\FuCapNBf{} test prompts, 16-bit arithmetic, anchors from loop 3 on): the vector of next-token log-probabilities read out $k$ loops later is predicted from the readouts of the last two or three computed states, and the prediction is scored by its KL divergence from the true readout. ``Linear with half the step'' continues half of the last change. Persistence, the readout of the current state, has the smallest divergence at every horizon.}
+\label{tab:logp}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/fu_logp}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Geometry and confidence of single generated tokens under the chain-of-thought protocol (16-bit arithmetic): Spearman correlation between a quantity of the token's trajectory and the log-probability or entropy of the token, computed within each prompt and averaged over prompts. Tokens whose consecutive steps are more aligned are generated with lower confidence, and so, more weakly on GSM8K, are tokens whose state settles late. The late step size is unrelated to confidence.}
+\label{tab:tasktoken}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/fu_tasktoken}
+\end{adjustbox}
+\end{table}

@@ -1,0 +1,171 @@
+\begin{thebibliography}{24}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Anderson(1965)]{anderson1965iterative}
+Donald~G. Anderson.
+\newblock Iterative procedures for nonlinear integral equations.
+\newblock \emph{Journal of the ACM}, 12\penalty0 (4), 1965.
+
+\bibitem[{Anonymous}(2026{\natexlab{a}})]{lateentry2026}
+{Anonymous}.
+\newblock Late entry in looped language models.
+\newblock \emph{arXiv preprint arXiv:2611.24576}, 2026{\natexlab{a}}.
+\newblock VERIFY authors.
+
+\bibitem[{Anonymous}(2026{\natexlab{b}})]{observable2026}
+{Anonymous}.
+\newblock Observable patterns are not explanations: A causal-geometric analysis
+  of latent reasoning models.
+\newblock In \emph{Proceedings of the 2026 Conference on Empirical Methods in
+  Natural Language Processing (EMNLP)}, 2026{\natexlab{b}}.
+\newblock VERIFY authors.
+
+\bibitem[{Anonymous}(2026{\natexlab{c}})]{rethinking2026}
+{Anonymous}.
+\newblock Rethinking fixed-horizon latent reasoning.
+\newblock \emph{arXiv preprint arXiv:2611.24001}, 2026{\natexlab{c}}.
+\newblock VERIFY authors.
+
+\bibitem[Bai et~al.(2019)Bai, Kolter, and Koltun]{bai2019deq}
+Shaojie Bai, J.~Zico Kolter, and Vladlen Koltun.
+\newblock Deep equilibrium models.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2019.
+
+\bibitem[Banino et~al.(2021)Banino, Balaguer, and
+  Blundell]{banino2021pondernet}
+Andrea Banino, Jan Balaguer, and Charles Blundell.
+\newblock {PonderNet}: Learning to ponder.
+\newblock \emph{arXiv preprint arXiv:2107.05407}, 2021.
+
+\bibitem[Cobbe et~al.(2021)Cobbe, Kosaraju, Bavarian, Chen, Jun, Kaiser,
+  Plappert, Tworek, Hilton, Nakano, Hesse, and Schulman]{cobbe2021gsm8k}
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian, Mark Chen, Heewoo Jun, Lukasz
+  Kaiser, Matthias Plappert, Jerry Tworek, Jacob Hilton, Reiichiro Nakano,
+  Christopher Hesse, and John Schulman.
+\newblock Training verifiers to solve math word problems.
+\newblock \emph{arXiv preprint arXiv:2110.14168}, 2021.
+
+\bibitem[Dehghani et~al.(2019)Dehghani, Gouws, Vinyals, Uszkoreit, and
+  Kaiser]{dehghani2019universal}
+Mostafa Dehghani, Stephan Gouws, Oriol Vinyals, Jakob Uszkoreit, and Lukasz
+  Kaiser.
+\newblock Universal transformers.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2019.
+
+\bibitem[Dilgren and Wiegreffe(2026)]{dilgren2026interpretable}
+Connor Dilgren and Sarah Wiegreffe.
+\newblock Are latent reasoning models easily interpretable?
+\newblock \emph{arXiv preprint arXiv:2604.04902}, 2026.
+\newblock VERIFY venue.
+
+\bibitem[{Dory authors}(2026)]{dory2026}
+{Dory authors}.
+\newblock {Dory1.0-4B}: A looped normalized-{GPT}.
+\newblock \emph{arXiv preprint arXiv:2611.03998}, 2026.
+\newblock VERIFY authors.
+
+\bibitem[Elhoushi et~al.(2024)Elhoushi, Shrivastava, Liskovich, Hosmer, Wasti,
+  Lai, Mahmoud, Acun, Agarwal, Roman, Aly, Chen, and Wu]{elhoushi2024layerskip}
+Mostafa Elhoushi, Akshat Shrivastava, Diana Liskovich, Basil Hosmer, Bram
+  Wasti, Liangzhen Lai, Anas Mahmoud, Bilge Acun, Saurabh Agarwal, Ahmed Roman,
+  Ahmed~A. Aly, Beidi Chen, and Carole-Jean Wu.
+\newblock {LayerSkip}: Enabling early exit inference and self-speculative
+  decoding.
+\newblock In \emph{Proceedings of the 62nd Annual Meeting of the Association
+  for Computational Linguistics (ACL)}, 2024.
+
+\bibitem[Geiping et~al.(2025)Geiping, McLeish, Jain, Kirchenbauer, Singh,
+  Bartoldson, Kailkhura, Bhatele, and Goldstein]{geiping2025huginn}
+Jonas Geiping, Sean McLeish, Neel Jain, John Kirchenbauer, Siddharth Singh,
+  Brian~R. Bartoldson, Bhavya Kailkhura, Abhinav Bhatele, and Tom Goldstein.
+\newblock Scaling up test-time compute with latent reasoning: A recurrent depth
+  approach.
+\newblock \emph{arXiv preprint arXiv:2502.05171}, 2025.
+
+\bibitem[Graves(2016)]{graves2016act}
+Alex Graves.
+\newblock Adaptive computation time for recurrent neural networks.
+\newblock \emph{arXiv preprint arXiv:1603.08983}, 2016.
+
+\bibitem[Hao et~al.(2024)Hao, Sukhbaatar, Su, Li, Hu, Weston, and
+  Tian]{hao2024coconut}
+Shibo Hao, Sainbayar Sukhbaatar, DiJia Su, Xian Li, Zhiting Hu, Jason Weston,
+  and Yuandong Tian.
+\newblock Training large language models to reason in a continuous latent
+  space.
+\newblock \emph{arXiv preprint arXiv:2412.06769}, 2024.
+
+\bibitem[Kumar et~al.(2026)]{kumar2026glr}
+Kumar et~al.
+\newblock Geometric latent reasoning induces shorter generations in {LLMs}.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2026.
+\newblock VERIFY authors.
+
+\bibitem[Li et~al.(2026)]{li2026dynamics}
+Li et~al.
+\newblock Dynamics within latent chain-of-thought: An empirical study of causal
+  structure.
+\newblock In \emph{Proceedings of the International Conference on Machine
+  Learning (ICML)}, 2026.
+\newblock VERIFY authors.
+
+\bibitem[Lu et~al.(2022)Lu, Zhou, Bao, Chen, Li, and Zhu]{lu2022dpmsolver}
+Cheng Lu, Yuhao Zhou, Fan Bao, Jianfei Chen, Chongxuan Li, and Jun Zhu.
+\newblock {DPM-Solver}: A fast {ODE} solver for diffusion probabilistic model
+  sampling in around 10 steps.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2022.
+
+\bibitem[Ma et~al.(2024)Ma, Fang, and Wang]{ma2024deepcache}
+Xinyin Ma, Gongfan Fang, and Xinchao Wang.
+\newblock {DeepCache}: Accelerating diffusion models for free.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision
+  and Pattern Recognition (CVPR)}, 2024.
+
+\bibitem[Patel et~al.(2021)Patel, Bhattamishra, and Goyal]{patel2021svamp}
+Arkil Patel, Satwik Bhattamishra, and Navin Goyal.
+\newblock Are {NLP} models really able to solve simple math word problems?
+\newblock In \emph{Proceedings of the 2021 Conference of the North American
+  Chapter of the Association for Computational Linguistics (NAACL)}, 2021.
+
+\bibitem[Saparov and He(2023)]{saparov2023prontoqa}
+Abulhair Saparov and He~He.
+\newblock Language models are greedy reasoners: A systematic formal analysis of
+  chain-of-thought.
+\newblock In \emph{International Conference on Learning Representations
+  (ICLR)}, 2023.
+
+\bibitem[Schuster et~al.(2022)Schuster, Fisch, Gupta, Dehghani, Bahri, Tran,
+  Tay, and Metzler]{schuster2022confident}
+Tal Schuster, Adam Fisch, Jai Gupta, Mostafa Dehghani, Dara Bahri, Vinh~Q.
+  Tran, Yi~Tay, and Donald Metzler.
+\newblock Confident adaptive language modeling.
+\newblock In \emph{Advances in Neural Information Processing Systems
+  (NeurIPS)}, 2022.
+
+\bibitem[Shen et~al.(2025)Shen, Yan, Zhang, Hu, Du, and He]{shen2025codi}
+Zhenyi Shen, Hanqi Yan, Linhai Zhang, Zhanghao Hu, Yali Du, and Yulan He.
+\newblock {CODI}: Compressing chain-of-thought into continuous space via
+  self-distillation.
+\newblock In \emph{Proceedings of the 2025 Conference on Empirical Methods in
+  Natural Language Processing (EMNLP)}, 2025.
+
+\bibitem[Walker and Ni(2011)]{walker2011anderson}
+Homer~F. Walker and Peng Ni.
+\newblock Anderson acceleration for fixed-point iterations.
+\newblock \emph{SIAM Journal on Numerical Analysis}, 49\penalty0 (4), 2011.
+
+\bibitem[Zhu et~al.(2025)]{zhu2025ouro}
+Rui-Jie Zhu et~al.
+\newblock Scaling latent reasoning via looped language models.
+\newblock \emph{arXiv preprint arXiv:2510.25741}, 2025.
+\newblock VERIFY author list.
+
+\end{thebibliography}

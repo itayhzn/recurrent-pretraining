@@ -1,0 +1,20 @@
+\begin{abstract}
+\noindent
+Latent reasoning models compute an answer by iterating a network on a continuous state, and every iteration costs a full forward pass.
+We ask whether such a model can be \emph{fast-forwarded} without training anything: whether iterations can be skipped by \emph{extrapolating} a future state as a fixed weighted combination of the last few computed states and resuming from the prediction.
+We study four models (Huginn, Ouro, Dory, and CODI) with a protocol that separates three questions: whether future states are predictable, whether predictability can be anticipated, and whether a predicted state can replace a computed one.
+The answer to the first question is negative.
+Throughout, $x\ [a, b]$ denotes an estimate with a 95\% interval.
+Linear extrapolation has a larger error than holding the current state in all \RobustCells{} settings we measured (\cref{tab:e1robust}). For Huginn the one-step error is \RhoHugLinKOne{} times that of holding the state (\cref{tab:e1main}).
+We show that this comparison is decided by one identity: linear extrapolation wins only if consecutive steps of the trajectory turn by less than about 60 degrees, and the measured turning angles are \TurnHug{} degrees for Huginn and larger for the other models (\cref{tab:geometry}).
+Searching the whole family of three-state extrapolations with calibrated weights reduces the one-step error by \CalRedHugKOne\% for Huginn and by at most \CalRedDoryKOne\% for Ouro and Dory (\cref{tab:weights}), and weights chosen in hindsight bound what any member of the family could achieve.
+CODI behaves differently for an instructive reason: after two latent thoughts its state is statistically indistinguishable from jitter around a fixed point at the resolution of 16-bit arithmetic, which a closed-form model reproduces (\cref{tab:jitter}).
+Injecting predicted states confirms that the change in model output follows the size of the injected error, not its origin (\cref{fig:function}), and in closed loop the most aggressive extrapolation policy on Huginn reproduces the full-budget answer on \EfiveHugPolAgree\% of prompts, against \EfiveHugFixAgree\% for a truncated budget of equal cost (\cref{tab:e5huginn}).
+Follow-up experiments on Huginn test the routes around this result.
+A control in 32-bit arithmetic shows that the 16-bit reference configuration has a rounding floor: moving one coordinate of one state by one representable step changes \FuOneFlipBf\% of the answers, against \FuOneFlipFp\% in 32-bit arithmetic (\cref{tab:noise}).
+Without rounding the late trajectory becomes predictable one step ahead, with an error ratio of \FuCalLateFp{} for calibrated weights at loops 25 to 31 (\cref{tab:bands}), and a predicted final state still does not improve on truncation (\cref{tab:finalcl}).
+Predicting the final state, computing the weights at run time, and extrapolating only the directions that the readout depends on bring no gain or a marginal one (\cref{tab:final,tab:runtime,tab:subspace}).
+The Jacobian of the transition at a single position has a spectral radius of \FuJacRadius{} (\cref{tab:jacobian}), so that position's own dynamics offer no slow modes for such methods to use.
+In 16-bit arithmetic a small learned predictor reaches an error ratio of \FuLearnTfm{}, below the bound of \FuLearnTfmHindEight{} for linear extrapolation in the same arithmetic (\cref{tab:learned}), which points to approximating the transition instead of extrapolating the state.
+Because holding the state is computationally identical to running fewer iterations, the practical conclusion is that, for these models, training-free extrapolation does not beat doing less.
+\end{abstract}

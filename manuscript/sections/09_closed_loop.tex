@@ -1,0 +1,138 @@
+\section{Experiment 7: Does fast-forwarding beat doing less?}\label{sec:closed}
+
+The previous experiments predict the outcome of a deployment: a method that injects larger errors than truncation, into a model whose output follows the size of the error, should lose to truncation at equal cost.
+A prediction of this kind still has to be checked end to end, because a closed loop differs from a single substitution in three ways.
+Jumps repeat within a forward pass and across the forward passes of generation, so their effects can compound.
+A selective policy might place jumps where they are harmless.
+And a deployment is judged by wall-clock time and task accuracy, not by state error.
+We therefore built the system that the original plan called for and compared it with the two simplest ways of saving compute.
+
+\para{Hypothesis.}
+A calibrated policy that fast-forwards the model with extrapolation jumps reaches a better trade-off between compute and output quality than a smaller fixed budget and than early exit.
+The target set in advance was a wall-clock speedup of at least $1.2$ at unchanged quality.
+
+\para{Method.}
+\emph{Jump policies for the recurrent-depth models.}
+A policy decides at each step whether to jump, by how many steps, and with which extrapolation (\cref{alg:jump}).
+Ours is a table of calibrated risks (\cref{alg:policy}).
+On calibration prompts we group anchors into bins and record, for each bin, horizon, and extrapolation order, the 0.9 quantile of the extrapolation error in units of recent speed, $E/S_t$.
+At run time the policy looks up the bin of the current state and takes the largest horizon whose recorded quantile is at most a threshold $\tau$.
+The \emph{geometry policy} bins by depth, relative acceleration, and (for Huginn) relative jerk, using the features of \cref{sec:select}.
+Three control policies use less information: the \emph{depth policy} bins by depth only, the \emph{speed policy} by depth and recent speed, and the \emph{disagreement policy} by relative acceleration only, which at a given horizon is proportional to the distance between the linear and the quadratic prediction.
+A \emph{linear-only} variant of the geometry policy never uses quadratic extrapolation.
+Thresholds are quantiles (25th, 50th, 75th, and 90th percentile) of the smaller of the two extrapolation errors at horizon one on calibration anchors, plus the median at horizon two. Larger $\tau$ means more jumps.
+The policy needs $n_{\min} = 4$ consecutive computed states for Huginn and $3$ for the short models, and the largest allowed horizon is $8$ for Huginn and $1$ for Ouro and Dory.
+For Huginn, which decodes with an attention cache, the policy acts on the prompt pass and on the pass of every generated token, with a second table fitted on states at generated tokens; Ouro and Dory recompute the whole sequence for every token and use one table.
+
+\begin{algorithm}[t]
+\caption{Calibrated risk table (fit) and jump decision (use). $S_t$ is the recent speed and $\mathrm{bin}(\cdot)$ maps the features of a state to a bin. Bins are coarsened when they contain fewer than 30 calibration prompts.}
+\label{alg:policy}
+\begin{algorithmic}[1]
+\Statex \textbf{Fit} (calibration prompts)
+\For{each calibration anchor $(t, k)$ with $t \ge 3$ and each order $p \in \{\text{linear}, \text{quadratic}\}$}
+  \State add $E_p(t,k)/S_t$ to the list $L[\mathrm{bin}(t), k, p]$ and to the coarser lists $L[\mathrm{depth\ bin}(t), k, p]$ and $L[\mathrm{all}, k, p]$
+\EndFor
+\State $Q[b, k, p] \gets$ 0.9 quantile of $L[b, k, p]$, for every list supported by at least 30 prompts (the list over all anchors is always kept)
+\Statex \textbf{Decide} (run time, at step $t$ with history $\mathcal{H}$ of computed states, threshold $\tau$, largest horizon $k_{\max}$)
+\State compute the features of $\mathcal{H}$ and $b \gets$ the finest supported bin among $\mathrm{bin}$, $\mathrm{depth\ bin}$, all
+\For{$k = \min(k_{\max}, T-t), \dots, 1$}
+  \State $p^\star \gets \arg\min_p Q[b, k, p]$
+  \If{$Q[b, k, p^\star] \le \tau$} \Return jump of horizon $k$ with extrapolation of order $p^\star$ \EndIf
+\EndFor
+\State \Return no jump
+\end{algorithmic}
+\end{algorithm}
+
+\emph{Baselines.}
+A \emph{fixed budget} runs $T/2$ or $3T/4$ loops on every forward pass.
+\emph{Early exit} stops the recurrence at the first step $t \ge n_{\min}$ at which the relative speed $s_t/\norm{h_t}$ falls below a threshold $\delta$, the convergence criterion that recurrent-depth models are usually deployed with~\citep{geiping2025huginn}; $\delta$ is the 25th or 50th percentile of the relative speed in the second half of calibration trajectories.
+\emph{Random jumps} apply a linear jump with probability $0.5$ at every step at which a policy would be allowed to jump (horizon 4 for Huginn, 1 for the short models). They control for the effect of jumping without selection.
+
+\emph{Predicted blocks for CODI.}
+In a continuous-thought model, the analogue of a jump is to feed predicted thoughts without waiting for the model to compute them (\cref{alg:block}).
+After the third thought we extrapolate the next $k=2$ thoughts and feed them, together with the current thought, in a single forward pass over $k+1$ positions.
+This replaces $k$ serial forward passes by one wider pass, which reduces sequential depth but not the number of positions processed.
+The same pass yields, at each block position, the thought the model would have produced there, so predictions can be verified after the fact: with verification, a prediction is accepted if its distance to the model's own output is at most $\tau$ recent speeds, and at the first rejection the cache is cropped to the accepted prefix and serial computation resumes.
+Thresholds are the same calibration quantiles as above.
+The baseline is a smaller number of thoughts.
+
+\begin{algorithm}[t]
+\caption{Predicted block with verification for a continuous-thought model. $M(\cdot)$ runs the model on new input embeddings given the attention cache $C$ and returns the next thought at every new position.}
+\label{alg:block}
+\begin{algorithmic}[1]
+\Require cache $C$ and thoughts $h_{t-2}, h_{t-1}, h_t$ computed serially; block length $k$; threshold $\tau$ (or none); recent speed $S_t$
+\For{$j = 1, \dots, k$} $\hhat_{t+j} \gets$ extrapolation of $(h_{t-2}, h_{t-1}, h_t)$ to horizon $j$ \EndFor
+\State $(o_0, o_1, \dots, o_k) \gets M\bigl([h_t, \hhat_{t+1}, \dots, \hhat_{t+k}];\, C\bigr)$ \Comment{one forward pass; $o_j$ is the model's thought $t+j+1$ given the fed prefix}
+\State $n \gets k$
+\If{verification is on}
+  \State $n \gets$ the largest $n \le k$ such that $\norm{\hhat_{t+j} - o_{j-1}} \le \tau S_t$ for all $j \le n$
+  \State crop $C$ to the positions of $h_t, \hhat_{t+1}, \dots, \hhat_{t+n}$ \Comment{discard rejected positions}
+\EndIf
+\State continue serially from the thought $o_n$ at index $t+n+1$
+\end{algorithmic}
+\end{algorithm}
+
+\emph{Measurements.}
+We use 128 test prompts for each recurrent-depth model and all test prompts for CODI, with greedy decoding and three repetitions per prompt in which the order of configurations is randomized.
+Compute is measured as the number of executed transitions relative to the full-budget run of the same prompt, summed over all forward passes (for CODI, the number of serial forward passes).
+We also report the wall-clock speedup, the \emph{agreement} (the percentage of prompts whose answer equals that of the full-budget run in the same repetition, the complement of the answer-changed rate of \cref{sec:function}), and accuracy with its paired difference to the full budget and a Holm-adjusted exact McNemar test within each model.
+The GPU was shared with other jobs during these runs, so wall-clock numbers carry noise that we cannot quantify, and we treat executed transitions as the primary measure of compute.
+
+\para{Results.}
+\Cref{fig:frontier} shows all configurations in the plane of compute and agreement, and \cref{tab:e5huginn} lists them for Huginn. The tables for the other models are in the appendix (\cref{tab:e5ouro,tab:e5dory,tab:e5codi}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_frontier}
+\caption{Closed-loop trade-off between compute and output quality. Horizontal axis: executed transitions relative to the full budget. Top row: percentage of prompts with the same answer as the full-budget run. Bottom row: accuracy difference to the full budget in percentage points. Gray squares joined by a line are fixed smaller budgets, violet triangles early exit, green circles extrapolation with the geometry policy (for CODI, predicted blocks), blue diamonds the control policies, orange crosses random jumps, and the star the full budget. Bars are 95\% intervals over prompts. Extrapolation lies on or below the line of fixed budgets in every panel, far below it for Huginn (values in \cref{tab:e5huginn,tab:e5ouro,tab:e5dory,tab:e5codi}).}
+\label{fig:frontier}
+\end{figure}
+
+\emph{Huginn.}
+Extrapolation jumps are dominated by both baselines.
+At the largest threshold the geometry policy executes \EfiveHugPolLoops{} of the full budget's transitions and gives the same answer as the full budget on \EfiveHugPolAgree\% of prompts (\cref{tab:e5huginn}).
+A fixed budget of 24 loops executes \EfiveHugFixLoops{} of the transitions and agrees on \EfiveHugFixAgree\%, a paired difference of \EfiveHugAgreeDiff{} pp against the policy (exact McNemar $p$ \EfiveHugAgreeP; \cref{tab:e5huginn}).
+At this threshold the geometry, depth, and speed policies coincide, because the threshold exceeds every recorded horizon-one quantile and all three jump whenever they are allowed to.
+Lower thresholds jump less and agree more, but they do not reach the baselines either: among the policy configurations that execute fewer than 95\% of the transitions, the best agreement is \EfiveHugPolBestAgreeBelow\%, whereas early exit agrees on \EfiveHugExitAgree\% of prompts while executing \EfiveHugExitLoops{} of the transitions (\cref{tab:e5huginn}).
+Random jumps of horizon four agree with the full budget on \EfiveHugRandomAgree\% of prompts (\cref{tab:e5huginn}), the closed-loop counterpart of the long-horizon damage in \cref{tab:e4huginn}.
+All \PolicyHugJumps{} recorded jumps of the policy configurations had horizon one: the recorded 0.9 quantiles of the horizon-two error lie above the thresholds in nearly every bin, so longer jumps were not accepted, which is the calibrated form of the finding that extrapolation error grows quickly with the horizon.
+Since $n_{\min} = 4$ computed states must separate two jumps, a horizon-one policy can skip at most one transition in five.
+The controller is also not free: at the smallest threshold the policy executes \EfiveHugOverheadLoops{} of the transitions and runs at a speedup of \EfiveHugOverheadSpeed{}, that is, slower than the full budget (\cref{tab:e5huginn}).
+Early exit pays a similar overhead for evaluating its criterion (speedup \EfiveHugExitSpeed{} at the smaller threshold), so in wall-clock terms the fixed budget is the strongest baseline: 24 loops give a speedup of \EfiveHugFixSpeed{}, and 16 loops give \EfiveHugFixSixteenSpeed{} at an agreement of \EfiveHugFixSixteenAgree\% (\cref{tab:e5huginn}).
+The target speedup of $1.2$ at unchanged quality is not met by any extrapolation configuration.
+
+\begin{table}[t]
+\centering
+\caption{Closed-loop results for Huginn on GSM8K (128 test prompts, three repetitions), sorted by executed transitions. Columns: executed transitions and wall-clock speedup relative to the full budget, percentage of prompts with the same answer as the full budget, accuracy, its paired difference to the full budget in percentage points, and the Holm-adjusted exact McNemar $p$-value of that difference. $\tau$ is the risk threshold of \cref{alg:policy} and $\delta$ the early-exit threshold. Brackets are 95\% intervals over prompts. At matched compute, extrapolation policies agree with the full budget far less often than a fixed budget or early exit. Accuracy is near zero for all configurations and cannot discriminate.}
+\label{tab:e5huginn}
+\scriptsize
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e5_huginn}
+\end{adjustbox}
+\end{table}
+
+\emph{Ouro.}
+The geometry policy at its larger threshold executes \EfiveOuroPolLoops{} of the transitions and agrees with the full budget on \EfiveOuroPolAgree\% of prompts. A fixed budget of three loops executes \EfiveOuroFixLoops{} and agrees on \EfiveOuroFixAgree\% (paired difference \EfiveOuroAgreeDiff{} pp, $p = \EfiveOuroAgreeP$; \cref{tab:e5ouro}).
+The policy spends more compute for the same agreement, and random jumps land at a similar point, \EfiveOuroRandomLoops{} of the transitions and \EfiveOuroRandomAgree\% agreement (\cref{tab:e5ouro}).
+
+\emph{Dory.}
+The geometry policy agrees with the full budget more often than a fixed budget of three loops, \EfiveDoryPolAgree\% against \EfiveDoryFixAgree\% (paired difference \EfiveDoryAgreeDiff{} pp, $p = \EfiveDoryAgreeP$), but it also executes more transitions, \EfiveDoryPolLoops{} against \EfiveDoryFixLoops{} (\cref{tab:e5dory}).
+In \cref{fig:frontier} its point lies on the line that joins the fixed budget of three loops to the full budget, where early exit and random jumps lie as well, so it does not improve the trade-off.
+
+\emph{CODI.}
+An unverified predicted block gives a speedup of \EfiveCodiProsBlockSpeed{} on ProsQA and \EfiveCodiProntoBlockSpeed{} on PrOntoQA with accuracy differences of \EfiveCodiProsBlockDacc{} and \EfiveCodiProntoBlockDacc{} pp (\cref{tab:e5codi}).
+Running four thoughts, which uses the same number of serial forward passes, gives \EfiveCodiProsFewerSpeed{} and \EfiveCodiProntoFewerSpeed{}, and running three thoughts gives \EfiveCodiProsFewerThreeSpeed{} and \EfiveCodiProntoFewerThreeSpeed{}, with accuracy differences of \EfiveCodiProsFewerThreeDacc{} and \EfiveCodiProntoFewerThreeDacc{} pp (\cref{tab:e5codi}).
+Verification makes the block slower than serial execution.
+Predicted blocks are harmless here for the reason given in \cref{sec:resolution}, and for the same reason fewer thoughts are harmless and cheaper.
+
+\emph{Accuracy.}
+No configuration in any model differs significantly in accuracy from the full budget after Holm adjustment (all adjusted $p = 1.000$; \cref{tab:e5huginn,tab:e5ouro,tab:e5dory,tab:e5codi}).
+With 128 prompts and accuracies between 4\% and 17\% for the recurrent-depth models, this reflects the low power of accuracy as an outcome more than the absence of an effect, which is why agreement with the full budget is the primary outcome.
+A closed-loop run of Huginn under the chain-of-thought protocol, where accuracy is higher, used 16 prompts and is too small to support a conclusion in either direction (\cref{tab:e5cot}).
+
+\para{Takeaway.}
+The closed loop confirms what the open-loop experiments predicted.
+In Huginn, extrapolation jumps cost agreement out of proportion to the compute they save, and truncating the budget or exiting on convergence is better on both axes.
+In Ouro and Dory a jump policy is equivalent to mixing the full budget with a shorter one, and geometry adds nothing over random selection.
+In CODI the most effective acceleration is to compute fewer thoughts.
+The hypothesis is rejected in all four models.

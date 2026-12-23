@@ -1,0 +1,171 @@
+\section{Experiment 2: Does polynomial extrapolation beat persistence?}\label{sec:predict}
+
+With faithful access to the trajectories, we can ask the question on which the whole idea rests.
+If no extrapolation predicts a future state better than the current state does, there is nothing to select and nothing to inject, and the later experiments can only explain the failure.
+We start with the two members of the family that motivated the project, linear and quadratic extrapolation, and widen the search in \cref{sec:family}.
+
+\para{Hypothesis.}
+Latent trajectories are locally smooth: on test prompts, linear or quadratic extrapolation predicts $h_{t+k}$ with at least 15\% less error than persistence, that is, $\rlin \le 0.85$ or $\rquad \le 0.85$ (\cref{def:rho}), at a horizon of at least two for Huginn and of one for the short models.
+By \cref{prop:turn}, the hypothesis is equivalent to a statement about turning angles and speed ratios, which we test directly.
+
+\para{Method.}
+For 256 prompts per benchmark we record the full trajectory at the native budget and compute, for every step $t$ and horizon $k$ with $t+k \le T$, the errors $E_0$, $E_{\mathrm{lin}}$, and $E_{\mathrm{quad}}$ together with the speed, the acceleration norm, and the inner product of velocity and acceleration.
+Three exclusions define the evaluation set.
+We use test prompts only.
+We drop anchors with $t < 3$, whose velocities or accelerations involve the initial state $h_0$. For Huginn that state is random noise and for all models it is not an output of the transition map. We call the remaining anchors \emph{non-boundary}.
+We drop anchors whose speed is below the 5th percentile of the calibration prompts, so that the ratio is not dominated by states that have stopped moving.
+The primary setting for each model is its primary benchmark at the native budget with the state of \cref{tab:models}.
+To make sure the conclusion does not hinge on these choices, we repeat the computation for every other benchmark, for budgets below and above the native one, and for alternative definitions of the state: the vector at the last prompt position only, its direction (for Dory), and, for Huginn under the chain-of-thought protocol, the state at each generated token.
+The turning angle and the speed ratio of \cref{prop:turn} are computed at horizon one from the recorded errors, using $\cos\theta_t = (E_0^2 + s_t^2 - E_{\mathrm{lin}}^2)/(2 s_t E_0)$ and $r_t = E_0/s_t$.
+
+\para{Results.}
+\Cref{tab:e1main} gives the error ratios in the primary settings, and \cref{fig:ratio} plots them against the horizon.
+The hypothesis fails in every row.
+For Huginn, $\rlin$ is \RhoHugLinKOne{} at horizon one and grows to \RhoHugLinKEight{} at horizon eight (\cref{tab:e1main}). Extrapolating linearly eight steps ahead is almost five times worse than assuming that nothing will change.
+Quadratic extrapolation is worse than linear at every horizon and reaches $\rquad = $ \RhoHugQuadKEight{} at horizon eight (\cref{tab:e1main}).
+The short models show the same pattern at their only non-boundary horizon: $\rlin$ is \RhoOuroLinKOne{} for Ouro and \RhoDoryLinKOne{} for Dory (\cref{tab:e1main}).
+For CODI, $\rlin$ is \RhoCodiProsLinKOne{} on ProsQA and \RhoCodiProntoLinKOne{} on PrOntoQA at horizon one (\cref{tab:e1main}).
+The failure is not a matter of averages hiding a favorable subset: linear extrapolation has the smaller error at \WinHugLinKOne\% of Huginn's one-step anchors and at \WinDoryLinKOne\% of Dory's, and at none of the anchors of Ouro and CODI (\cref{tab:e1main}).
+Nor is it specific to the primary settings: across all \RobustCells{} combinations of model, benchmark, state definition, budget, and horizon in \cref{tab:e1robust}, the smallest $\rlin$ is \RobustMinRho{} with a lower interval bound of \RobustMinRhoLo{}, and $\rquad > \rlin$ throughout.
+
+\begin{table}[t]
+\centering
+\caption{Error ratios of linear ($\rlin$) and quadratic ($\rquad$) extrapolation relative to persistence in the primary setting of each model, on test prompts, by horizon $k$. Values above one mean the extrapolation is worse than persistence. ``Lin.\ wins'' and ``Quad.\ wins'' give the percentage of anchors at which the extrapolation has a smaller error than persistence, and the last column the percentage at which quadratic beats linear. Brackets are 95\% intervals over prompts. No ratio is below one, and extrapolation wins at fewer than 1\% of anchors.}
+\label{tab:e1main}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e1_main}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig_ratio_vs_horizon}
+\caption{Error ratio $\rho$ of linear (left) and quadratic (right) extrapolation as a function of the horizon $k$, on a logarithmic axis. Marker shapes distinguish models (circle: Huginn, square: Ouro, diamond: Dory, open triangles: the two CODI checkpoints). The solid horizontal line is persistence ($\rho = 1$) and the dotted line is the usefulness threshold $\rho = 0.85$. Every point lies above the persistence line, and the gap widens with the horizon (values and intervals in \cref{tab:e1main}).}
+\label{fig:ratio}
+\end{figure}
+
+\Cref{prop:turn} explains why.
+\Cref{tab:geometry} reports the two quantities that decide the comparison, and \cref{fig:turning} places every one-step anchor in the plane they span.
+The median turning angle is \TurnHug{} degrees for Huginn, \TurnOuro{} for Ouro, \TurnDory{} for Dory, and \TurnCodiPros{} for CODI on ProsQA (\cref{tab:geometry}).
+All trajectories are slowing down, with speed ratios of \SpeedRatioHug{} for Huginn, \SpeedRatioOuro{} for Ouro, and \SpeedRatioDory{} for Dory (\cref{tab:geometry}), which moves the largest admissible turning angle below 60 degrees.
+In \cref{fig:turning} the region in which linear extrapolation wins is the shaded area under the curve $\theta = \arccos(1/(2r))$, and the cloud of anchors sits above it in every panel.
+The trajectories are not smooth curves traversed in small steps.
+Consecutive steps are closer to orthogonal than to parallel, and for CODI they point partly backward.
+
+\begin{table}[t]
+\centering
+\caption{The geometry that decides \cref{prop:turn}, at horizon one in the primary settings on test prompts. $d$ is the hidden size and ``Positions'' the number of prompt positions in the state (median and range). The turning angle $\theta$ and the speed ratio $r$ are per-prompt medians averaged over prompts, the relative speed is $s_t/\norm{h_t}$, and the last column is the percentage of anchors that satisfy the winning condition $\cos\theta > 1/(2r)$. Brackets are 95\% intervals over prompts. All models turn by more than 70 degrees per step while slowing down.}
+\label{tab:geometry}
+\small
+\begin{adjustbox}{max width=\textwidth}
+\input{tables/e1_geometry}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_turning_criterion}
+\caption{The turning criterion of \cref{prop:turn} at horizon one. Each point is one anchor on a test prompt, placed by its speed ratio $r$ (horizontal) and turning angle $\theta$ (vertical). The shaded region below the curve $\theta = \arccos(1/(2r))$ is where linear extrapolation beats persistence, and the dotted line marks 60 degrees. In all five settings the anchors lie above the region, so the failure of linear extrapolation is a consequence of how sharply the trajectories turn (summary statistics in \cref{tab:geometry}).}
+\label{fig:turning}
+\end{figure}
+
+Huginn's long trajectory lets us ask whether some part of it is smoother than the rest (\cref{fig:hugdepth}).
+The speed falls by more than an order of magnitude over the 32 loops.
+The turning angle is largest early and late, \HugTurnEarly{} degrees at loop 4 and \HugTurnLate{} degrees at loop 31, and smallest in the middle, \HugTurnMin{} degrees at loop \HugTurnMinT{} (\cref{fig:hugdepth}b).
+Even there it exceeds the largest angle at which linear extrapolation would win, which is \HugNeedAtMin{} degrees at that loop, and the fraction of anchors at which linear extrapolation wins peaks at \HugWinPeak\% at loop \HugWinPeakT{} (\cref{fig:hugdepth}).
+There is a middle regime in which the trajectory is straightest, but it is not straight enough.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_huginn_depth}
+\caption{Huginn's trajectory geometry as a function of the loop index on GSM8K test prompts. Lines are medians over anchors and bands span the 10th to 90th percentile. (a) Speed, on a logarithmic axis. (b) Observed turning angle (blue) and the largest turning angle at which linear extrapolation would beat persistence given the observed speed ratio (green). (c) One-step error of linear (blue, solid) and quadratic (orange, dashed) extrapolation divided by the persistence error. The observed angle stays above the admissible angle at every loop, with the smallest gap in the middle of the trajectory, and the error ratios stay above one accordingly.}
+\label{fig:hugdepth}
+\end{figure}
+
+\para{Takeaway.}
+Polynomial extrapolation does not predict latent reasoning trajectories. It is worse than persistence in all settings, by a margin that grows with the horizon and with the order of the polynomial.
+The cause is a measurable geometric fact: the trajectories turn by 70 to 120 degrees per step while slowing down, far outside the region in which \cref{prop:turn} allows linear extrapolation to win.
+The usefulness threshold is not approached anywhere.
+Two questions remain open at this point.
+One is whether the CODI numbers, with turning angles close to 120 degrees, describe a trajectory at all. The next experiment addresses it.
+The other is whether an extrapolation with other weights could succeed where the polynomial ones fail, which is the subject of \cref{sec:family}.
+
+\section{Experiment 3: Are the states still moving? A resolution audit}\label{sec:resolution}
+
+Three observations from the previous experiments do not fit the picture of a state that travels toward an answer.
+CODI's accuracy is the same with zero thoughts as with six (\cref{sec:fidelity}). Its turning angle is close to the 120 degrees that \cref{prop:jitter} derives for uncorrelated jitter; and feeding CODI states that are mathematically identical to the ones it computes produces a discrepancy that is not small compared with a step (\cref{tab:audit}).
+All models run in 16-bit floating point, which represents each coordinate with eight significant bits.
+We therefore ask how large the steps are in units of what the arithmetic can represent.
+
+\para{Hypothesis.}
+After the first few transitions, CODI's state changes by amounts at the resolution limit of the arithmetic, and its statistics match those of jitter around a fixed point (\cref{prop:jitter}).
+For the recurrent-depth models, the per-coordinate change stays well above the resolution limit at the native budget.
+
+\para{Method.}
+For a coordinate with value $x$ in bfloat16, the spacing between adjacent representable numbers is $u(x) = 2^{\lfloor \log_2 |x| \rfloor - 7}$. We call it the \emph{resolution unit} at $x$.
+For 48 prompts per model we take the recorded states at the last prompt position (for CODI, the thoughts) and compute, for each transition, the fraction of coordinates whose value changes at all and the median over coordinates of $|h_{t,i} - h_{t-1,i}| / u(h_{t-1,i})$.
+For the short models and for CODI we use trajectories recorded at twice the native budget, so that the behavior beyond the native budget is visible.
+Separately, we compare the measured CODI statistics with the closed-form values of \cref{prop:jitter}, which has no free parameter once the weights are given.
+
+\para{Results.}
+\Cref{tab:resaudit} and \cref{fig:resaudit} show the audit.
+For CODI on ProsQA, after the second thought only \AuditCodiChanged\% of coordinates change from one thought to the next, and the median change is \AuditCodiUlps{} resolution units (\cref{tab:resaudit}): most coordinates do not move at all, and those that move do so by the smallest representable amount.
+The recurrent-depth models are different in degree.
+Huginn's median per-coordinate change is \AuditHugUlpsEarly{} resolution units at loop 4, \AuditHugUlpsMid{} at loop 16, and \AuditHugUlpsLate{} at loop 32 (\cref{tab:resaudit}), so the late part of its trajectory approaches the resolution limit as well.
+Dory reaches \AuditDoryUlpsNative{} units at its native budget of four loops and stays at \AuditDoryUlpsOod{} units at eight, and Ouro is at \AuditOuroUlpsNative{} units at four loops (\cref{tab:resaudit}).
+
+\begin{table}[t]
+\centering
+\caption{Resolution audit. For each transition into step $t$: the percentage of state coordinates whose bfloat16 value changes, and the median absolute change in resolution units (the spacing of representable numbers at the coordinate's magnitude). States are taken at the last prompt position (the thought vector for CODI). Brackets are 95\% intervals over prompts. CODI's state stops changing at the resolution limit after two thoughts, and the late steps of Huginn and Dory are within a few units of it.}
+\label{tab:resaudit}
+\footnotesize
+\input{tables/resolution_audit}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.5\textwidth]{fig_resolution_audit}
+\caption{Median per-coordinate change between consecutive states in resolution units, by step, on logarithmic axes, with one line per model. The dotted line marks one unit. CODI's median is exactly zero and is drawn at the bottom of the axis. Huginn decays toward the limit over its 32 loops, and CODI is at the limit from the third thought on (values in \cref{tab:resaudit}).}
+\label{fig:resaudit}
+\end{figure}
+
+\Cref{tab:jitter} compares CODI with the jitter model.
+The agreement is close for every statistic we can compute.
+The persistence error does not grow with the horizon: its ratio between horizons three and one is \GrowCodiProsKThree{} for CODI on ProsQA, against a ratio of \GrowHugKEight{} between horizons eight and one for Huginn (\cref{tab:jitter}).
+The error ratios of linear and quadratic extrapolation at each horizon match $\sqrt{(1+\norm{w}^2)/2}$ to within a few percent, for example \RhoCodiProsLinKTwo{} measured against $\sqrt{7} \approx 2.65$ for linear extrapolation at horizon two (\cref{tab:jitter}).
+The model also predicts that averaging the last three states should beat persistence with a ratio of $0.82$, and the measured ratio is \AvgCodiProsKOne{} (\cref{tab:jitter}).
+
+\begin{table}[t]
+\centering
+\caption{CODI against the jitter model of \cref{prop:jitter}, in which states are a fixed point plus uncorrelated noise. The model column is the closed-form value $\sqrt{(1+\norm{w}^2)/2}$ for the error ratio of each extrapolation (weights from \cref{tab:family}), $120$ degrees for the turning angle, $-1/2$ for the fraction $r\cos\theta$ of the velocity that reappears in the next step, and $1$ for the growth of the persistence error with the horizon. It has no fitted parameter. Measured values are from test prompts at the native budget with 95\% intervals over prompts. The measured statistics match the model, which indicates that after the first thoughts CODI's trajectory carries no predictable motion.}
+\label{tab:jitter}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Statistic & Jitter model & CODI (ProsQA) & CODI (PrOntoQA) \\
+\midrule
+Turning angle (degrees) & 120 & \TurnCodiPros & \TurnCodiPronto \\
+$r\cos\theta$ (velocity carried into the next step) & $-0.50$ & \ProjCodiPros & \ProjCodiPronto \\
+Persistence error, $k=3$ relative to $k=1$ & 1.00 & \GrowCodiProsKThree & \GrowCodiProntoKThree \\
+\addlinespace
+$\rlin$, $k=1$ & $\sqrt{3} \approx 1.73$ & \RhoCodiProsLinKOne & \RhoCodiProntoLinKOne \\
+$\rlin$, $k=2$ & $\sqrt{7} \approx 2.65$ & \RhoCodiProsLinKTwo & \RhoCodiProntoLinKTwo \\
+$\rlin$, $k=3$ & $\sqrt{13} \approx 3.61$ & \RhoCodiProsLinKThree & \RhoCodiProntoLinKThree \\
+$\rquad$, $k=1$ & $\sqrt{10} \approx 3.16$ & \RhoCodiProsQuadKOne & \RhoCodiProntoQuadKOne \\
+$\rquad$, $k=2$ & $\sqrt{55} \approx 7.42$ & \RhoCodiProsQuadKTwo & \RhoCodiProntoQuadKTwo \\
+$\rquad$, $k=3$ & $\sqrt{181} \approx 13.45$ & \RhoCodiProsQuadKThree & \RhoCodiProntoQuadKThree \\
+\addlinespace
+$\rho$ of the average of three, $k=1$ & $\sqrt{2/3} \approx 0.82$ & \AvgCodiProsKOne & \AvgCodiProntoKOne \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\para{Takeaway.}
+For CODI there is no trajectory to extrapolate after the first two thoughts: the state sits at a fixed point and what remains is jitter at the resolution of the arithmetic.
+This reading accounts for the turning angle, for the flat persistence error, for every error ratio in \cref{tab:e1main}, for the discrepancy between fed and recomputed states in \cref{tab:audit}, and for the fact that accuracy does not depend on the number of thoughts.
+The audit also qualifies the results for the other models: the late loops of Huginn and the native-budget loops of Dory move each coordinate by only a few resolution units, so part of the turning we measured there may be rounding.
+A rerun in 32-bit arithmetic is the control that separates rounding from small-scale dynamics.
+\Cref{sec:floor} reports it for Huginn: the motion of its last loops in 16-bit arithmetic is rounding, and in 32-bit arithmetic the steps keep shrinking.
+The control was not run for Dory and CODI.
+The conclusion of \cref{sec:predict} does not depend on the control for the early and middle loops of Huginn, where the two precisions agree (\cref{tab:bands}), or for Ouro, where steps are tens to hundreds of units.

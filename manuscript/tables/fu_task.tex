@@ -1,0 +1,15 @@
+\begin{tabular}{lrrrrr}
+\toprule
+ & & \multicolumn{2}{c}{GSM8K (500 prompts, accuracy 37.2 [32.8, 41.2]\%)} & \multicolumn{2}{c}{Synthetic (288 problems, accuracy 89.6 [86.1, 93.1]\%)} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Features & Count & AUROC & Difference & AUROC & Difference \\
+\midrule
+Length (prompt and generated tokens) & 2 & 0.76 [0.72, 0.80] & -0.04 [-0.06, -0.01] & 0.62 [0.51, 0.71] & +0.00 [-0.03, +0.03] \\
+Confidence & 4 & 0.67 [0.62, 0.72] & -0.13 [-0.18, -0.08] & 0.57 [0.46, 0.68] & -0.05 [-0.13, +0.05] \\
+Geometry of the prompt pass & 14 & 0.67 [0.62, 0.71] & -0.14 [-0.19, -0.07] & 0.48 [0.37, 0.60] & -0.13 [-0.27, +0.00] \\
+Geometry of the generated tokens & 18 & 0.71 [0.67, 0.76] & -0.09 [-0.13, -0.04] & 0.73 [0.63, 0.82] & +0.12 [+0.01, +0.23] \\
+Geometry, all & 32 & 0.76 [0.72, 0.80] & -0.04 [-0.08, +0.00] & 0.70 [0.59, 0.80] & +0.08 [-0.02, +0.20] \\
+Length and confidence & 6 & 0.80 [0.76, 0.84] &  & 0.61 [0.52, 0.70] &  \\
+Length, confidence, and geometry & 38 & 0.82 [0.78, 0.85] & +0.02 [-0.01, +0.04] & 0.69 [0.58, 0.79] & +0.07 [-0.03, +0.18] \\
+\bottomrule
+\end{tabular}

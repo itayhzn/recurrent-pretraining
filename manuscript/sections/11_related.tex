@@ -1,0 +1,28 @@
+\section{Related work}\label{sec:related}
+
+This study sits between two literatures that have developed separately: models that reason in latent space, and methods that save compute by predicting or skipping parts of an iterative computation.
+
+\para{Latent reasoning models.}
+Coconut~\citep{hao2024coconut} feeds a language model's last hidden state back as its next input embedding, and CODI~\citep{shen2025codi} obtains the same interface by self-distillation from explicit chains of thought.
+Recurrent-depth models loop a block of layers over the whole sequence: Huginn~\citep{geiping2025huginn} scales this design to 3.5B parameters and trains with a random number of loops, and Ouro~\citep{zhu2025ouro} and Dory~\citep{dory2026} are recent looped language models with a small native budget.
+The design descends from weight-tied networks such as the Universal Transformer~\citep{dehghani2019universal} and deep equilibrium models~\citep{bai2019deq}, which define their output as the fixed point of a layer.
+Our experiments use these models as they are released and add nothing to their training.
+
+\para{Geometry and causal role of latent states.}
+Several recent studies analyze what latent reasoning states represent and whether intermediate states are causally necessary~\citep{dilgren2026interpretable,li2026dynamics,observable2026}.
+Their recurring caution, that a geometric regularity in latent states needs a matched control and a causal test before it is interpreted, is the reason \cref{sec:function} includes a random candidate of matched norm and an exact-state control, and it is borne out by our retired selectivity analysis.
+The observation that more latent steps need not help~\citep{rethinking2026} agrees with our accuracy curves for Dory and CODI.
+\citet{kumar2026glr} train a transition head that moves in embedding space. Our question is the complementary one of what can be done with no training, and \cref{sec:learned} takes one step in their direction by training a predictor of Huginn's next state.
+
+\para{Saving compute in iterative models.}
+Adaptive computation time~\citep{graves2016act} and its successors~\citep{banino2021pondernet} learn when to stop a recurrent computation, and early-exit methods stop a deep network when its prediction is confident~\citep{schuster2022confident,elhoushi2024layerskip}.
+Huginn ships with convergence-based exit criteria of this kind~\citep{geiping2025huginn}, which is our early-exit baseline, and \citet{lateentry2026} accelerate looped models by skipping early depth.
+In diffusion models, higher-order solvers~\citep{lu2022dpmsolver} and feature caching~\citep{ma2024deepcache} exploit the smoothness of the sampling trajectory to take fewer or cheaper steps. This is the analogy that motivated the present study, and \cref{sec:picture} explains why it does not transfer.
+Classical fixed-point acceleration, in particular Anderson mixing~\citep{anderson1965iterative,walker2011anderson}, forms the next iterate as a combination of previous iterates with weights that sum to one, computed at run time by least squares. In our terms it is an extrapolation with data-dependent weights that targets the fixed point, and deep equilibrium models use it as their solver~\citep{bai2019deq}.
+\Cref{sec:final,sec:runtime} test it on Huginn, where it is worse than persistence both as a predictor of the next states and as a predictor of the final state (\cref{tab:runtime,tab:final}).
+Anderson mixing is effective when a few slowly decaying modes dominate the error of the iteration, and the Jacobian we measure has none (\cref{sec:jacobian}).
+
+\para{Novelty.}
+To our knowledge, the turning criterion as a decision rule for extrapolating latent reasoning states, the hindsight ceiling for the extrapolation family, the measurement of turning angles across recurrent-depth and continuous-thought models, and the resolution audit of latent trajectories have not been reported before.
+We have not searched the literature on iterations in reduced precision, so we make no novelty claim for the rounding floor of \cref{sec:floor} beyond its measurement in a recurrent-depth language model.
+The 2026 references above are recent and partly known to us only through preprints and code. The overlap with \citet{kumar2026glr} and \citet{lateentry2026} in particular should be checked carefully before these claims are made in a submission.

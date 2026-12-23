@@ -1,0 +1,154 @@
+\section{Discussion}\label{sec:discussion}
+
+The first seven experiments were designed as a sequence of gates, and the sequence stopped at the second one.
+The control of \cref{sec:floor} and the follow-up experiments of \cref{sec:followup} then tested, on Huginn, the routes around that gate.
+This section assembles what the experiments say together, records how each criterion we had set was resolved, and states what the study does not show.
+
+\subsection{One geometric picture}\label{sec:picture}
+
+The trajectories of the four models share three properties, and Huginn's adds a fourth. Each property removes one way in which extrapolation could have worked.
+
+\emph{They contract.}
+The speed falls along the trajectory in every model (\cref{tab:geometry,fig:hugdepth}).
+By \cref{prop:turn}, contraction tightens the condition for linear extrapolation: the slower the next step relative to the current one, the straighter the path must be.
+
+\emph{They turn sharply.}
+Consecutive steps are between 73 and 85 degrees apart in the recurrent-depth models (\cref{tab:geometry}).
+The combination of the two measurements has a simple reading.
+The quantity $r\cos\theta$ is the fraction of the current velocity that reappears in the next one, and \cref{prop:damped} identifies it with the best velocity weight. It is \ProjHug{} for Huginn, \ProjOuro{} for Ouro, and \ProjDory{} for Dory (\cref{tab:geometry}).
+\Cref{sec:jacobian} measures the Jacobian of Huginn's transition.
+From loop 8 on, the linearization of the transition reproduces the measured turn (\cref{tab:jacobian}).
+A random direction keeps \FuJacRandMu{} of its length along itself and is mapped to a vector \FuJacRandGain{} times as long (\cref{tab:jacobian}), so it acquires a larger component across itself than along itself.
+The Jacobian of a single prompt position has a spectral radius of \FuJacRadius{} and is non-normal, with a largest singular value of \FuJacSvMax{} (\cref{tab:jacobian}).
+A share of \FuJacNegShare{} of its eigenvalues has a negative real part (\cref{tab:jacobian}), so the turn is not produced by modes that alternate in sign, as a symmetric Jacobian would require.
+The turn is a generic property of the map, and within a position's own dynamics there is no slow mode along which the state moves steadily.
+The measurement was made for Huginn only, at one position with the others held fixed, and it does not exclude slow modes of the coupled map.
+The analogy with diffusion samplers fails at this point: a diffusion sampler discretizes a continuous-time flow with small steps, so consecutive updates are nearly parallel by construction, whereas a latent reasoning model applies a learned map whose single step is not small in any sense.
+Each loop does a full unit of new work, and most of that work is orthogonal to the work of the previous loop.
+
+\emph{They are resolution-limited late.}
+CODI reaches the resolution of 16-bit arithmetic after two thoughts, and the late loops of Huginn and Dory come within a few resolution units of it (\cref{tab:resaudit}).
+Where the state has stopped, the only thing left to extrapolate from is jitter, and \cref{prop:jitter} shows that the best one can do with jitter is to average it.
+For Huginn, \cref{sec:floor} shows that this limit belongs to the arithmetic and not to the model.
+In 16-bit arithmetic the state converges ever more slowly over the last third of the budget, and its last steps are as long as the distance that any change to a state produces (\cref{tab:noise,fig:precision}).
+In 32-bit arithmetic the trajectory of the same model keeps contracting and the late steps align, so that calibrated weights reach $\rho = $ \FuCalLateFp{} one step ahead at loops 25 to 31 (\cref{tab:bands}).
+
+\emph{The first token is decided early, and the answer is not.}
+The fourth property comes from the follow-up experiments and is specific to Huginn.
+In 32-bit arithmetic the most likely next token after the prompt equals the final one on \FuTopTwelveFp\% of prompts at loop 12 and on \FuTopTwentyFp\% at loop 20 (\cref{tab:converge}).
+The full answer is less settled: truncation at 16 loops reproduces \FuClTruncSixteenFp\% of the 32-loop answers in 32-bit arithmetic and truncation at 24 loops \FuClTruncTwentyFourFp\% (\cref{tab:finalcl}).
+The late loops, at which the 32-bit trajectory becomes predictable one step ahead, therefore still matter for a part of the answers, and the directions that the final readout depends on turn more sharply than the state as a whole when pooled over loops (\cref{tab:subspace}).
+
+What remains after these properties is small and specific: in the reference configuration about a tenth of Huginn's next step is predictable from the last three states, and it is obtained by a short step along the last velocity (\cref{tab:weights}).
+The follow-up experiments tried the ways around this limit that keep the method training-free, namely the final state as target (\cref{sec:final}), weights computed at run time (\cref{sec:runtime}), and the output subspace (\cref{sec:subspace}), and none of them brings more than a marginal gain. The Jacobian offers a common reason: a linear combination of past states can anticipate the next one only along slow modes, and a position's own dynamics have none.
+The one predictor that beats the linear bound in the same arithmetic is a trained nonlinear network (\cref{tab:learned}), and what it learns is an approximation of the transition.
+One route is left open by the 32-bit control itself: one-step jumps at late loops, where the trajectory is predictable and a written extrapolation has about half the output divergence of removing the loop (\cref{tab:injanchor}), were not run in closed loop.
+The functional experiments add that the training-free margin has little to buy.
+Persistence already sits at the functional floor for single jumps (\cref{tab:floor}), it is the same computation as a smaller budget (\cref{prop:auto}), and the second half of Huginn's budget moves the readout of the prompt by a median of less than $0.02$ nats (\cref{tab:readout}).
+The effective way to accelerate these models, on these tasks, is the unglamorous one: run fewer transitions.
+
+\subsection{Criteria and outcomes}\label{sec:criteria}
+
+\Cref{tab:criteria} lists the criteria that were fixed before the experiments and how each was resolved. Part A of \cref{tab:questions} gives the same outcomes question by question.
+The follow-up experiments have hypotheses of their own, stated in \cref{sec:floor,sec:followup}, and they change no entry of \cref{tab:criteria}.
+Three entries need a comment.
+The predictability criterion is met in the letter by CODI on ProsQA, where averaging three states reduces the error by \CalRedCodiProsKOne\% (\cref{tab:weights}). We do not count this as support for the idea, because it is the signature of a state that has stopped moving and because the thoughts in question can be removed without loss (\cref{tab:accuracy}).
+The selectivity criterion is met for Huginn at a fixed horizon, after the pooled analysis that first appeared to meet it was retired (\cref{sec:select}). It is a real property of Huginn's trajectories that does not translate into a usable policy, because there is no favorable set of anchors to select.
+The function criterion was judged for Huginn in 16-bit arithmetic, where the answers that an exact-state jump changes are as many as any change to a state produces (\cref{tab:inject}), so the entry records an outcome whose cause is open.
+
+\begin{table}[t]
+\centering
+\caption{Criteria fixed before the experiments and their outcomes. The predictability criterion failed for the recurrent-depth models, which decides the question. The later criteria are reported for completeness.}
+\label{tab:criteria}
+\small
+\begin{tabular}{p{0.15\textwidth}p{0.36\textwidth}p{0.41\textwidth}}
+\toprule
+Question & Criterion & Outcome \\
+\midrule
+Fidelity (\cref{sec:fidelity}) & Stepwise execution reproduces native execution and replay within numerical tolerance. & Met for all models (\cref{tab:audit}). \\
+\addlinespace
+Predictability (\cref{sec:predict,sec:family}) & Error at least 15\% below persistence on test prompts, at a horizon of at least two (Huginn) or one (short models). & Not met for Huginn, Ouro, and Dory by any three-state extrapolation. Unreachable for Huginn at horizons of two or more (\cref{tab:e1main,tab:weights}). Met nominally for CODI by averaging at a fixed point (\cref{tab:jitter}). \\
+\addlinespace
+Selectivity (\cref{sec:select}) & Geometric features rank anchors by extrapolation risk better than depth and speed. & Met for Huginn at fixed horizon. Not met for CODI. Inconclusive for Ouro and Dory (\cref{tab:fixedk}). The pooled analysis is retired (\cref{tab:pooled}). \\
+\addlinespace
+Function (\cref{sec:function}) & A jump with the exact state leaves the output intact. Predicted states preserve it at a meaningful fraction of anchors. & Exact-state jumps leave the first token intact but change about a tenth of Huginn's answers, the share that any change to a 16-bit state produces (\cref{sec:floor}). Extrapolated states are never significantly better than persistence and are worse at long horizons (\cref{tab:e4huginn,tab:e4short,tab:mcnemar}). \\
+\addlinespace
+Acceleration (\cref{sec:closed}) & Speedup of at least $1.2$ at unchanged quality and a better trade-off than fixed budget and early exit. & Not met in any model (\cref{tab:e5huginn,fig:frontier}). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Limitations}\label{sec:limits}
+
+\emph{The 32-bit control covers Huginn only.}
+The states of Ouro, Dory, and CODI were computed and recorded in 16-bit arithmetic only.
+We cannot say how much of the late-trajectory turning in Dory, or of CODI's jitter, is rounding and how much is small-scale dynamics.
+For Huginn, the single-jump and closed-loop experiments of \cref{sec:function,sec:closed} were not repeated in 32-bit arithmetic, so their agreement numbers are subject to the ceiling that \cref{sec:floor} describes, and the cost of an exact-state jump is not attributed.
+The 32-bit experiments use smaller samples than the 16-bit ones, \FuCapNFp{} prompts for trajectories and \FuInjNFp{} for written states.
+
+\emph{Weak outcome measures for Huginn.}
+Huginn's direct-answer accuracy on GSM8K is near zero in our setup (\cref{tab:accuracy}), so all functional conclusions for Huginn rest on agreement with its own full-budget output.
+The chain-of-thought protocol, where Huginn's accuracy is meaningful, was run in closed loop on \EfiveHuginnCotN{} prompts in \cref{sec:closed} and on \FuCotN{} and \FuFtCotN{} prompts in the follow-up experiments, which resolves differences of about ten percentage points and no smaller ones (\cref{tab:finalcot,tab:finetune}).
+
+\emph{CODI checkpoints.}
+Our CODI implementation was not validated against the accuracies reported by its authors, and on both tasks the checkpoints answer equally well without any thought.
+The CODI results therefore describe latent states that carry no task-relevant computation, and they should not be generalized to continuous-thought models whose thoughts are necessary.
+
+\emph{The follow-up experiments concern one model and one benchmark.}
+\Cref{sec:floor,sec:followup} evaluate Huginn on GSM8K, with synthetic problems added in \cref{sec:task}.
+The Jacobian was measured at one prompt position of \FuJacN{} prompts, with the other positions held fixed, so its spectrum describes a position's own dynamics and not the coupled map.
+The learned predictors, the fine-tuned models, and the task analysis (\cref{sec:learned,sec:finetune,sec:task}) were run in 16-bit arithmetic, so their late-loop targets and features contain rounding errors.
+Each trained model is a single run of 20 to 95 minutes, and the learned predictor was scored on recorded trajectories and never run in closed loop.
+The 32-bit control found the late trajectory predictable one step ahead, and no closed-loop run with jumps was made in 32-bit arithmetic to test whether that helps.
+
+\emph{Short trajectories and sample sizes.}
+Ouro and Dory have a single non-boundary anchor per prompt, so their geometry is estimated from one step.
+The substitution and closed-loop experiments use 96 and 128 prompts, which is enough to detect the large effects reported here and not enough to detect differences of a few percentage points.
+
+\emph{Timing.}
+Wall-clock measurements were taken on a GPU shared with other jobs.
+We rely on executed transitions for all comparisons of compute.
+
+\emph{Scope.}
+The conclusions concern training-free predictors.
+The two experiments that train were designed to locate the boundary of the negative result and not to establish what training can achieve: they show that the hindsight bound does not limit nonlinear predictors and that one short fine-tuning recipe does not make Huginn tolerate a smaller budget where it counts.
+
+\subsection{What we would do next}\label{sec:next}
+
+Part B of \cref{tab:questions} lists the open questions.
+They fall into five groups, which we take in order of increasing cost.
+
+\emph{Precision first (Q26 to Q28 and Q33).}
+The 32-bit control changed how the results for Huginn must be read, and four small runs would finish that revision.
+The first repeats the control for Ouro, Dory, and CODI, where the resolution audit of \cref{sec:resolution} found states within a few resolution units of standing still.
+The second repeats the exact-state jump of \cref{sec:function} in 32-bit arithmetic. In 16-bit arithmetic such a jump changes \FuSkipExactFlip\% of the answers, which is what any change to a state does (\cref{tab:inject}), so the cost that we assigned to the copied cache entries may not exist.
+The third measures task accuracy in both precisions at budgets of 24, 32, and more loops.
+Under the chain-of-thought protocol, accuracy at 24 loops is \FuCotTruncTwentyFour\% against \FuCotFullAcc\% at 32 (\cref{tab:finalcot}), on a sample too small to exclude a difference of several points.
+If the last loops of the reference configuration add nothing, they can be removed with no method at all.
+The fourth is the closed-loop experiment of \cref{sec:closed} in 32-bit arithmetic with one-step jumps of calibrated weights from loop 17 on, compared with truncation at the same number of executed transitions.
+It is the one configuration in which the predictability criterion is met (\cref{tab:bands}), the loops in question still change answers (\cref{tab:finalcl}), and a written extrapolation is measurably better than removing the loop (\cref{tab:injanchor}).
+A positive result would hold for a configuration that costs more per transition than the reference one, so it would have to be weighed against that cost.
+
+\emph{Making stopping better (Q18 and Q19).}
+Fixed budgets and early exit already recover most of the output at a fraction of the compute in Huginn (\cref{tab:e5huginn}).
+Since persistence is truncation (\cref{prop:auto}), a decision to stop is a jump whose state error is the smallest we measured.
+The follow-up experiments add two facts that bear on when to stop.
+The readout of the prompt settles between loops 12 and 20 while the state keeps moving (\cref{tab:converge}), and in 16-bit arithmetic the last steps are as long as rounding errors (\cref{fig:precision}), which gives an absolute scale below which a step cannot matter.
+The task analysis of \cref{sec:task} is a warning for the design of such a rule: on GSM8K the features of the trajectory add nothing reliable to the length of the text and the confidence of the output as predictors of a correct answer (\cref{tab:task}), so a stopping rule built on geometry must be compared against one built on those two.
+Whether the cache entries of skipped loops need a better representation than copying depends on the second run above.
+
+\emph{Approximating the transition instead of extrapolating the state (Q29 and Q32).}
+The Jacobian measurement gives little hope for linear combinations of past states, and it points at a different family.
+A position's own state causes a share of \FuJacSelfMid{} of its next step (\cref{tab:jacobian}), and a learned network that sees one position at a time and no attention reaches $\rho = $ \FuLearnMlp{} in 16-bit arithmetic, below the linear bound in the same arithmetic (\cref{tab:learned}).
+Most of a transition is therefore a function of the position's own state.
+A training-free approximation in this spirit runs part of the transition: the recurrent block with attention served from the cache of the previous loop, or a subset of its four layers.
+A trained one is the predictor of \cref{sec:learned}, which should be run in closed loop as a draft that the next true transition corrects, and trained in 32-bit arithmetic so that its late targets are not rounding errors.
+Either must beat truncation at equal cost, and \cref{sec:visible} sets the expectation: a smaller state error changes the output less, and the error ratio of \FuLearnTfm{} that the trained predictor reaches (\cref{tab:learned}) leaves most of the step unpredicted.
+
+\emph{Training (Q30 and Q31).}
+The turning criterion states the condition a trajectory must satisfy for a linear jump to help, $\cos\theta > 1/(2r)$, and \cref{sec:finetune} shows that the condition can be reached by training and that the model's function did not survive our one attempt (\cref{tab:ftgeom,tab:finetune}).
+The open question is whether the two can be had together, with a schedule on the penalty, a longer run, or training from scratch.
+The Jacobian measurement is a reason for caution, because the turning appears as a property of the map as a whole and not of a few modes that a small change could remove.
+Distillation of several transitions into one is the more direct route to fewer loops. It raised the agreement of direct answers at 8 loops only and did not help chains of thought (\cref{tab:finetune}), and separating the budget of the prompt pass from the budget of generated tokens would show whether the failure is accumulation of error through the cache or a higher need of generated tokens for loops.
+
+Each of these directions should be tested where the budget matters for the answer (Q24), which in our data means Ouro and Huginn under the chain-of-thought protocol (\cref{tab:accuracy}).

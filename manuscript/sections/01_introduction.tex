@@ -1,0 +1,96 @@
+\section{Introduction}\label{sec:intro}
+
+A language model that reasons in latent space spends its test-time compute on a sequence of hidden vectors instead of a sequence of words.
+We call such a system a \emph{latent reasoning model}: a model that, before it emits an answer token, computes a sequence of continuous \emph{states} $h_0, h_1, \dots, h_T \in \R^D$ by applying the same network $T$ times, each application consuming the previous state.
+We call one application a \emph{transition} and $T$ the \emph{budget}.
+Two families fit this description.
+\emph{Recurrent-depth} models, such as Huginn~\citep{geiping2025huginn}, Ouro~\citep{zhu2025ouro}, and Dory~\citep{dory2026}, loop a block of transformer layers over the whole prompt, so the state is a tensor with one vector per prompt position and the budget counts loops.
+\emph{Continuous-thought} models, such as Coconut~\citep{hao2024coconut} and CODI~\citep{shen2025codi}, feed the model's last hidden vector back as the next input embedding, so the state is one vector per step and the budget counts latent thoughts.
+In both families the transitions are strictly serial, and each one costs a full pass through a large network.
+The budget is therefore the dominant term in latency.
+
+This manuscript asks whether some of those transitions can be skipped by guessing their outcome from states that were already computed.
+The idea is simple.
+Suppose we have computed $h_{t-2}$, $h_{t-1}$, and $h_t$.
+If the trajectory is locally smooth, the next few states should lie close to where the recent motion points, and a fixed weighted combination of the recent states, for example the linear extrapolation $2h_t - h_{t-1}$, should approximate $h_{t+1}$ without running the network.
+We call any such predictor, a fixed weighted combination of recent states with weights that sum to one, an \emph{extrapolation} (\cref{def:extrap}). Holding the current state fixed, linear extrapolation, and quadratic extrapolation are three members of this family.
+If an extrapolation predicts $h_{t+k}$ well, we can \emph{jump}: write the prediction into the state, declare the loop counter advanced by $k$, and resume, having saved $k$ transitions (\cref{fig:idea}).
+Running a model with such jumps \emph{fast-forwards} its reasoning, and the transitions it saves are the acceleration we are after.
+The proposal needs no training, no auxiliary network, and no change to the model, which is what makes it attractive, and the analogy with higher-order solvers and feature caching in diffusion sampling~\citep{lu2022dpmsolver,ma2024deepcache} suggests that it might work.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  st/.style={circle,draw=black!70,fill=black!6,minimum size=8.5mm,inner sep=0pt,font=\small},
+  pr/.style={circle,draw=teal!70!black,fill=teal!12,dashed,minimum size=8.5mm,inner sep=0pt,font=\small},
+  sk/.style={circle,draw=black!35,dotted,minimum size=8.5mm,inner sep=0pt,font=\small,text=black!45},
+  ar/.style={-{Stealth[length=2mm]},black!70},
+  >=Stealth]
+\node[st] (a) at (0,0) {$h_{t-2}$};
+\node[st] (b) at (1.9,0) {$h_{t-1}$};
+\node[st] (c) at (3.8,0) {$h_t$};
+\node[sk] (d) at (5.7,0) {$h_{t+1}$};
+\node[font=\small,text=black!45] (e) at (7.3,0) {$\cdots$};
+\node[pr] (f) at (8.9,0) {$\hhat_{t+k}$};
+\node[st] (g) at (10.8,0) {$h'_{t+k+1}$};
+\node[font=\small] (h) at (12.3,0) {$\cdots$};
+\draw[ar] (a) -- node[above,font=\scriptsize]{$F$} (b);
+\draw[ar] (b) -- node[above,font=\scriptsize]{$F$} (c);
+\draw[ar,black!30,dotted] (c) -- (d);
+\draw[ar,black!30,dotted] (d) -- (e);
+\draw[ar,black!30,dotted] (e) -- (f);
+\draw[ar] (f) -- node[above,font=\scriptsize]{$F$} (g);
+\draw[ar] (g) -- (h);
+\draw[-{Stealth[length=2mm]},teal!60!black,thick] (a) to[bend right=38] node[pos=0.25,below,font=\scriptsize]{$w_2$} (f);
+\draw[-{Stealth[length=2mm]},teal!60!black,thick] (b) to[bend right=30] node[pos=0.25,below,font=\scriptsize]{$w_1$} (f);
+\draw[-{Stealth[length=2mm]},teal!60!black,thick] (c) to[bend right=22] node[pos=0.3,below,font=\scriptsize]{$w_0$} (f);
+\node[font=\scriptsize,text=black!55] at (6.35,0.62) {$k$ transitions skipped};
+\node[font=\scriptsize,text=teal!50!black] at (4.6,-2.05) {$\hhat_{t+k} = w_0 h_t + w_1 h_{t-1} + w_2 h_{t-2}$,\quad $w_0+w_1+w_2 = 1$};
+\end{tikzpicture}
+\caption{Fast-forwarding by extrapolation. States $h_{t-2}, h_{t-1}, h_t$ (gray, solid) have been computed by running the transition map $F$. Instead of running $F$ another $k$ times (dotted), a jump writes an extrapolation, a fixed weighted combination of the computed states (teal, dashed), into the position of $h_{t+k}$ and resumes from there, so the states after the jump (primed) are computed from the prediction. Persistence is the weight vector $(1,0,0)$, linear extrapolation is $(1+k,-k,0)$, and quadratic extrapolation adds a second-difference term.}
+\label{fig:idea}
+\end{figure}
+
+Whether it works is an empirical question with three parts, and they must be answered in order, because each is a precondition for the next.
+\begin{enumerate}[leftmargin=*,itemsep=1pt,topsep=3pt]
+\item \textbf{Predictability.} Does any extrapolation predict future states better than \emph{persistence}, the trivial member of the family that predicts $h_{t+k}$ by $h_t$? Persistence is the right baseline because, as we show, a persistence jump is the same computation as running a smaller budget.
+\item \textbf{Selectivity.} If prediction works only sometimes, can quantities that are available at decision time tell us when?
+\item \textbf{Utility.} When we write a predicted state into the model, does the output survive, and does the saved compute beat what the simpler alternatives, a smaller fixed budget or a convergence-based early exit, already deliver?
+\end{enumerate}
+
+We ran this program on five model and task combinations: Huginn-0125 (3.5B parameters, 32 loops) on arithmetic word problems, Ouro-2.6B and Dory1.0-4B (4 loops each) on the same problems, and two CODI checkpoints built on GPT-2 (6 latent thoughts) on the logical reasoning tasks they were trained for.
+The answer to the first question is negative everywhere, and the reason is geometric and simple enough to state as an identity.
+
+\para{What we found.}
+\Cref{tab:findings} in the executive summary lists the findings with their evidence, and we give only their outline here.
+Linear and quadratic extrapolation predict future states worse than persistence in every setting of the models' reference configuration that we measured.
+The cause is a turning angle: an exact identity shows that linear extrapolation can win only if consecutive steps of the trajectory are close to parallel, and the measured steps are close to orthogonal while they shrink.
+No reweighting rescues the idea, because the best fixed weights recover a small part of the next step in one model and nothing in the others, and a bound over the whole family shows that no weights could do much better.
+For CODI the question dissolves, since its state stops moving at the numerical resolution of the computation after two thoughts.
+When a mispredicted state is written into a model, the change in the output grows with the size of the error, so persistence, which has the smallest error, also does the least damage.
+In closed loop, fast-forwarding therefore loses to doing less.
+
+Follow-up experiments on Huginn then tested the ways around this result that the first seven experiments had left open.
+A control in 32-bit arithmetic shows that Huginn's reference configuration, which computes in 16-bit arithmetic, approaches a rounding floor late in its budget, and that without rounding the late trajectory is smoother and predictable one step ahead.
+Predicting the final state instead of the next one, choosing the weights at run time, and extrapolating only the part of the state that the readout depends on bring no gain or a marginal one.
+The measured Jacobian of the transition at a single position suggests the reason: all its eigenvalues lie well inside the unit circle, so that position's own dynamics have no slow modes for a linear combination of past states to exploit.
+A small trained network does predict the next state better than any linear extrapolation in the same arithmetic, and what it learns is a cheap copy of the transition.
+
+\para{What this manuscript is.}
+This is a feasibility study with a negative outcome, written so that the reasoning behind the outcome can be checked and reused.
+Its contributions are the following.
+First, an exact reduction of the question ``can linear extrapolation beat persistence'' to two measurable geometric quantities, a turning angle and a step-length ratio, together with a hindsight ceiling that bounds every extrapolation with a given memory at once (\cref{sec:extrap}).
+Second, measurements of those quantities in four latent reasoning architectures, which place all of them far outside the region where linear extrapolation helps (\cref{sec:predict,sec:family}).
+Third, a causal check that the geometric conclusion carries over to model outputs, and a closed-loop comparison against the baselines that a deployment would face (\cref{sec:function,sec:closed}).
+Fourth, two methodological findings that we think matter beyond this project: an analysis that had passed our own selectivity criterion turned out to be an artifact of pooling horizons, and we retire it (\cref{sec:select}); and the resolution of 16-bit arithmetic is reached by CODI after two thoughts and approached by the late loops of Huginn and Dory (\cref{sec:resolution}).
+Fifth, a 32-bit control for Huginn that establishes a rounding floor in its reference configuration and shows which of our measurements the floor limits (\cref{sec:floor}).
+Sixth, eight follow-up experiments on Huginn that test the final state as a target, run-time weights, the output subspace, a learned predictor, and fine-tuning, together with a measurement of the Jacobian that explains their outcomes (\cref{sec:followup}).
+We do not claim that latent reasoning cannot be accelerated, nor that learned predictors would fail. We claim that training-free extrapolation from recent states does not predict these trajectories well enough to compete with truncation, and we explain why.
+
+\para{Reading guide.}
+\Cref{sec:summary} is the executive summary, with the findings in \cref{tab:findings} and the answered and open questions in \cref{tab:questions}.
+\Cref{sec:setting} fixes the models, data, and statistical conventions.
+\Cref{sec:extrap} develops the family of extrapolations and the identities that the experiments test.
+\Cref{sec:fidelity,sec:predict,sec:resolution,sec:family,sec:select,sec:function,sec:closed} present the first seven experiments, each with its hypothesis, method, results, and takeaway.
+\Cref{sec:floor} presents the 32-bit control for Huginn, and \cref{sec:followup} the eight follow-up experiments that rely on it.
+\Cref{sec:discussion} assembles them into one picture and lists the limitations.

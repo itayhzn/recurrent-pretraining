@@ -1,0 +1,14 @@
+\section{Conclusion}\label{sec:conclusion}
+
+We asked how much of the next step of a latent reasoning trajectory is already contained in the steps before it.
+For three recurrent-depth models in their reference configuration the answer is: at most a tenth for the next step, and almost nothing two or more steps ahead.
+The states turn too sharply while they slow down for any fixed weighting of recent states to anticipate them, an identity in two measurable quantities says so in advance, and a ceiling over the whole family of such weightings confirms it.
+For the continuous-thought checkpoints we studied, the question dissolves, because the state stops moving at the resolution of the arithmetic after two steps.
+When predicted states are written back into the models, the damage follows the size of the prediction error, and the predictor with the smallest error is the one that predicts no motion, which is the same as running fewer steps.
+Fast-forwarding these models by training-free extrapolation of latent states therefore does not accelerate them beyond what truncating the budget already achieves.
+Follow-up experiments on Huginn sharpen the explanation.
+The Jacobian of its transition at a single position has no slow modes, and the final state, run-time weights, and the part of the state that the readout depends on are no easier to extrapolate than the next state.
+In its 16-bit reference configuration the last steps are as long as rounding errors, and with rounding removed the late trajectory becomes predictable one step ahead, at loops that decide few first tokens and still change some answers.
+Whether jumps at those loops beat truncation in 32-bit arithmetic is the one training-free question that this study leaves untested.
+A trained network predicts the next state better than any linear extrapolation in the same arithmetic, which moves the wider question from extrapolating states to approximating the transition, and from predicting where the trajectory goes to deciding when it has arrived.
+The tools developed along the way, namely the turning criterion, the hindsight ceiling, the jitter model, the resolution audit, and the 32-bit control, apply to any iterative model and make the same question quick to answer elsewhere.

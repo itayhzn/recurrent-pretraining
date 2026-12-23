@@ -1,0 +1,17 @@
+\begin{tabular}{lllrrrr}
+\toprule
+Step chosen per prompt & Step $t$ & Candidate state & Runs & Answer changed (\%) & KL, first token (nats) & Error$/\|h_{t+k}\|$ \\
+\midrule
+lowest relative acceleration & 19 (12 to 24) & exact state & 96 & 9.4 [4.2, 15.6] & 0.0000 [0.0000, 0.0000] & 0.00 \\
+ &  & persistence & 96 & 16.7 [9.4, 25.0] & 0.0013 [0.0009, 0.0016] & 0.08 \\
+ &  & linear & 96 & 16.7 [9.4, 25.0] & 0.0035 [0.0027, 0.0045] & 0.19 \\
+ &  & quadratic & 96 & 28.1 [19.8, 37.5] & 0.0266 [0.0223, 0.0367] & 0.58 \\
+ &  & random, quadratic's error norm & 96 & 25.0 [16.7, 34.4] & 0.0162 [0.0131, 0.0208] & 0.58 \\
+\addlinespace
+highest relative acceleration & 4 (4 to 27) & exact state & 96 & 9.4 [4.2, 15.6] & 0.0000 [0.0000, 0.0000] & 0.00 \\
+ &  & persistence & 96 & 18.8 [11.5, 27.1] & 0.0013 [0.0009, 0.0016] & 0.68 \\
+ &  & linear & 96 & 20.8 [12.5, 29.2] & 0.0023 [0.0020, 0.0027] & 2.42 \\
+ &  & quadratic & 96 & 20.8 [13.5, 29.2] & 0.0025 [0.0020, 0.0033] & 10.47 \\
+ &  & random, quadratic's error norm & 96 & 19.8 [12.5, 28.1] & 0.0026 [0.0021, 0.0032] & 10.47 \\
+\bottomrule
+\end{tabular}

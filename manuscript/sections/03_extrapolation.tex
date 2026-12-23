@@ -1,0 +1,198 @@
+\section{Extrapolating latent states}\label{sec:extrap}
+
+Before measuring anything, we work out what a training-free predictor built from past states can and cannot do.
+The section defines the family of predictors, reduces the comparison between its two simplest members to a condition on two measurable quantities, bounds the whole family at once, and identifies what the baseline member means computationally.
+Each result below is the object of one experiment later.
+
+\subsection{The family}\label{sec:family-def}
+
+Fix a prompt and its trajectory $h_0, \dots, h_T$.
+We define the \emph{velocity} $v_t = h_t - h_{t-1}$, the \emph{speed} $s_t = \norm{v_t}$, and the \emph{acceleration} $a_t = v_t - v_{t-1}$.
+These are properties of the trajectory. The acceleration $a_t$ in particular is distinct from accelerating the model, by which we always mean executing fewer transitions.
+Speeds fluctuate from step to step, so when we need a local unit of length we use the \emph{recent speed} $S_t$, the median of the last two or three speeds up to step $t$.
+A prediction is made at a step $t$ for the state $k \ge 1$ steps later. We call $k$ the \emph{horizon} and a triple of prompt, step, and horizon an \emph{anchor}.
+The quantity to be predicted is the \emph{displacement} $d_{t,k} = h_{t+k} - h_t$.
+
+\begin{definition}[Extrapolation]\label{def:extrap}
+An extrapolation with memory $m \ge 1$ and weights $w = (w_0, \dots, w_{m-1}) \in \R^m$, $\sum_i w_i = 1$, is the predictor
+\begin{equation}
+\hhat_{t+k} = \sum_{i=0}^{m-1} w_i\, h_{t-i}. \label{eq:extrap}
+\end{equation}
+\end{definition}
+
+The weights are fixed numbers: they may depend on the horizon and on the model, and they may be fitted once on calibration prompts, but they do not depend on the prompt and no network is trained.
+The constraint that the weights sum to one is what makes \cref{eq:extrap} a statement about motion: it holds exactly when the predictor commutes with translating all states by a common vector, and it lets us rewrite the predictor as the current state plus a combination of past velocities,
+\begin{equation}
+\hhat_{t+k} = h_t + \sum_{j=0}^{m-2} c_j\, v_{t-j}, \qquad c \in \R^{m-1}\ \text{unconstrained}. \label{eq:velform}
+\end{equation}
+For memory $m=3$, which is the case we study in most detail, we parameterize the family by a velocity weight $\beta$ and an acceleration weight $\gamma$,
+\begin{equation}
+\hhat_{t+k}(\beta,\gamma) = h_t + \beta\, v_t + \gamma\, a_t, \qquad (w_0, w_1, w_2) = (1+\beta+\gamma,\; -\beta-2\gamma,\; \gamma). \label{eq:bg}
+\end{equation}
+\Cref{tab:family} lists the members that have names.
+\emph{Persistence} predicts no motion.
+\emph{Linear extrapolation} continues the last velocity for $k$ steps, and \emph{quadratic extrapolation} additionally continues the last acceleration. Both are exact when the trajectory is a polynomial of the corresponding degree in $t$, and we refer to the two together as \emph{polynomial extrapolation}.
+The three remaining rows are not polynomial and appear in \cref{sec:family}: the \emph{damped linear} extrapolation uses a fitted velocity weight $\beta^\star$ that need not equal $k$, the \emph{calibrated} extrapolation fits both weights, and the \emph{average of three} weights the last three states equally.
+Linear extrapolation and persistence are the damped linear extrapolation at $\beta^\star = k$ and $\beta^\star = 0$.
+Persistence is the baseline throughout: when we compare extrapolation with persistence without naming a member, we mean the members other than persistence.
+
+\begin{table}[t]
+\centering
+\caption{Named members of the three-state extrapolation family of \cref{eq:bg} at horizon $k$. Every member is a fixed weighted sum of $h_t$, $h_{t-1}$, $h_{t-2}$ with weights that sum to one.}
+\label{tab:family}
+\small
+\begin{tabular}{lccl}
+\toprule
+Member & $\beta$ & $\gamma$ & Weights $(w_0, w_1, w_2)$ \\
+\midrule
+Persistence & $0$ & $0$ & $(1,\ 0,\ 0)$ \\
+Linear extrapolation & $k$ & $0$ & $(1+k,\ -k,\ 0)$ \\
+Quadratic extrapolation & $k$ & $k(k+1)/2$ & $\bigl(1+k+\tfrac{k(k+1)}{2},\ -k-k(k+1),\ \tfrac{k(k+1)}{2}\bigr)$ \\
+Damped linear & $\beta^\star$ (fitted) & $0$ & $(1+\beta^\star,\ -\beta^\star,\ 0)$ \\
+Calibrated & fitted & fitted & see \cref{tab:weights} \\
+Average of three & $-1$ & $1/3$ & $(\tfrac13,\ \tfrac13,\ \tfrac13)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We measure a predictor by its error $E_w(t,k) = \norm{h_{t+k} - \hhat_{t+k}}$ and write $E_0$, $E_{\mathrm{lin}}$, and $E_{\mathrm{quad}}$ for the errors of persistence, linear, and quadratic extrapolation.
+The persistence error equals the length of the displacement, $E_0 = \norm{d_{t,k}}$.
+Because errors span orders of magnitude across steps and prompts, we summarize a predictor by a ratio that is computed within prompt.
+
+\begin{definition}[Error ratio]\label{def:rho}
+For a set of anchors at a fixed horizon, the error ratio of an extrapolation $w$ is
+\begin{equation}
+\rho(w) = \frac{1}{N}\sum_{n=1}^{N} \frac{\operatorname{median}_{t}\, E_w^{(n)}(t,k)}{\operatorname{median}_{t}\, E_0^{(n)}(t,k)}, \label{eq:rho}
+\end{equation}
+where $n$ indexes prompts and the medians run over the anchors of prompt $n$.
+\end{definition}
+
+A ratio below one means the extrapolation predicts better than persistence, and $1-\rho$ is the fractional error reduction.
+Before running the experiments we set a threshold for calling a predictor useful: an error reduction of at least 15\% on test prompts (\cref{sec:tasks}), that is, $\rho \le 0.85$, at a horizon of at least two for the model with a long trajectory (Huginn) and at a horizon of one for the short models.
+We write $\rlin$ and $\rquad$ for the error ratios of linear and quadratic extrapolation.
+
+\subsection{When does linear extrapolation beat persistence?}\label{sec:turning}
+
+The comparison between linear extrapolation and persistence depends on the trajectory only through two numbers.
+
+\begin{proposition}[Turning criterion]\label{prop:turn}
+At an anchor with $s_t > 0$ and $d_{t,k} \ne 0$, let $\varphi$ be the angle between the displacement $d_{t,k}$ and the velocity $v_t$, and let $q = \norm{d_{t,k}} / (k\, s_t)$. Then
+\begin{equation}
+\frac{E_{\mathrm{lin}}^2}{E_0^2} = 1 + \frac{1}{q^2} - \frac{2\cos\varphi}{q}, \label{eq:turn}
+\end{equation}
+so linear extrapolation has a smaller error than persistence if and only if $\cos\varphi > 1/(2q)$.
+\end{proposition}
+
+\begin{proof}
+$E_{\mathrm{lin}}^2 = \norm{d - k v_t}^2 = \norm{d}^2 + k^2 s_t^2 - 2k\ip{d}{v_t}$ with $d = d_{t,k}$, and $\ip{d}{v_t} = \norm{d}\, s_t \cos\varphi$. Dividing by $E_0^2 = \norm{d}^2$ gives \cref{eq:turn}, and the right-hand side is below one exactly when $2\cos\varphi/q > 1/q^2$.
+\end{proof}
+
+At horizon $k=1$ the displacement is the next velocity, $d_{t,1} = v_{t+1}$, so $\varphi$ is the \emph{turning angle} $\theta_t$ between consecutive velocities and $q$ is the \emph{speed ratio} $r_t = s_{t+1}/s_t$.
+The criterion then reads $\cos\theta_t > 1/(2 r_t)$.
+If the trajectory is not speeding up ($r_t \le 1$), linear extrapolation can win only when the trajectory turns by less than $60$ degrees, and if the speed halves at every step ($r_t \le 1/2$) it cannot win at any angle.
+A trajectory that converges, in the sense that its speed shrinks, therefore has to be nearly straight for linear extrapolation to help, and the faster it converges the straighter it has to be.
+\Cref{sec:predict} measures $\theta_t$ and $r_t$ directly.
+
+The same computation tells us how much any choice of the velocity weight could gain.
+
+\begin{proposition}[Best damped linear extrapolation]\label{prop:damped}
+At an anchor, the velocity weight that minimizes the error of $h_t + \beta v_t$ is $\beta^\circ = \norm{d_{t,k}} \cos\varphi / s_t$, and the minimal error is $E_0 \sin\varphi$.
+\end{proposition}
+
+\begin{proof}
+The minimizer of $\norm{d - \beta v_t}^2$ over $\beta$ is the projection coefficient $\ip{d}{v_t}/s_t^2$, and the residual of the projection of $d$ onto $v_t$ has norm $\norm{d}\sin\varphi$.
+\end{proof}
+
+The gain of a damped linear extrapolation over persistence is thus at most a factor $\sin\varphi$, and this bound assumes that the weight is chosen with knowledge of the future state.
+A 15\% error reduction requires $\sin\varphi \le 0.85$, a turning angle below $58.2$ degrees, no matter how the speed evolves.
+
+\subsection{A ceiling for every extrapolation with a given memory}\label{sec:ceiling}
+
+\Cref{prop:damped} generalizes from one velocity to the span of all velocities that an extrapolation with memory $m$ can use.
+By \cref{eq:velform}, every such extrapolation predicts the displacement by a vector in $V_m(t) = \operatorname{span}\{v_t, \dots, v_{t-m+2}\}$.
+We define the \emph{hindsight extrapolation} with memory $m$ as the one whose coefficients are chosen separately at each anchor to minimize the error, with knowledge of $h_{t+k}$.
+Its error is the norm of the component of $d_{t,k}$ orthogonal to $V_m(t)$,
+\begin{equation}
+E_{\mathrm{hind}}(t,k) = \min_{c \in \R^{m-1}} \Bigl\lVert d_{t,k} - \sum_{j=0}^{m-2} c_j v_{t-j} \Bigr\rVert = \norm{d_{t,k}}\, \sin\angle\bigl(d_{t,k}, V_m(t)\bigr). \label{eq:hind}
+\end{equation}
+The hindsight extrapolation is not a usable predictor.
+It is a ceiling: for every extrapolation $w$ with memory $m$ and every anchor, $E_w \ge E_{\mathrm{hind}}$, and because the inequality holds anchor by anchor it carries over to the per-prompt medians and hence to the error ratio, $\rho(w) \ge \rho_{\mathrm{hind}}$.
+If the hindsight ratio is above the usefulness threshold, no fixed weights, however they are obtained, can reach it.
+
+For $m=3$ the whole family can be evaluated without revisiting the model.
+Expanding $\norm{d - \beta v_t - \gamma a_t}^2$ gives
+\begin{equation}
+E(\beta,\gamma)^2 = E_0^2 + \beta^2 s_t^2 + \gamma^2\norm{a_t}^2 - 2\beta\ip{d}{v_t} - 2\gamma\ip{d}{a_t} + 2\beta\gamma\ip{v_t}{a_t}, \label{eq:quadform}
+\end{equation}
+with $d = d_{t,k}$, a quadratic form whose six coefficients are determined by the six scalars $E_0$, $E_{\mathrm{lin}}$, $E_{\mathrm{quad}}$, $s_t$, $\norm{a_t}$, and $\ip{v_t}{a_t}$, all of which we record at every anchor.
+(Setting $(\beta,\gamma) = (k,0)$ and $(k, k(k+1)/2)$ in \cref{eq:quadform} yields two equations for the two unknown inner products $\ip{d}{v_t}$ and $\ip{d}{a_t}$.)
+\Cref{sec:family} uses this identity to evaluate every member of the family, including members we never ran.
+
+\subsection{Persistence is truncation}\label{sec:autonomy}
+
+Persistence is the natural baseline for a second reason, which concerns what a jump computes.
+A \emph{jump} of horizon $k$ at step $t$ replaces the $k$ transitions that would produce $h_{t+1}, \dots, h_{t+k}$ by a prediction $\hhat_{t+k}$ and continues the recurrence from it (\cref{alg:jump}).
+The loop counter advances by $k$, so a run with budget $T$ and one jump executes $T-k$ transitions.
+We say that a run with jumps \emph{fast-forwards} the recurrence.
+
+\begin{proposition}[Autonomy identity]\label{prop:auto}
+Suppose the transition map does not depend on the step index, as in \cref{eq:rec} with a fixed context.
+Then a run with budget $T$ and a persistence jump of horizon $k$ at any step $t$ ends in the state $h_{T-k}$, the final state of a run with budget $T-k$.
+\end{proposition}
+
+\begin{proof}
+After the jump the state is $h_t$ and $T - t - k$ transitions remain, so the final state is $F^{\,T-t-k}(h_t) = h_{T-k}$.
+\end{proof}
+
+For such models, ``jump with persistence'' and ``run a smaller budget'' are the same computation. We call running a smaller budget \emph{truncation}. The error ratio $\rho$ thus compares an extrapolation against truncation.
+An extrapolation with $\rho > 1$ produces a worse state than truncation at the same cost.
+We verify the identity empirically in \cref{sec:function}. It holds exactly for the three recurrent-depth models.
+It does not apply verbatim to CODI, whose transitions attend to earlier positions, and there we compare against a reduced number of thoughts directly.
+
+\begin{algorithm}[t]
+\caption{Fast-forwarded recurrence. A \emph{policy} decides, from computed states only, whether to run the transition or to jump.}
+\label{alg:jump}
+\begin{algorithmic}[1]
+\Require context $c$, initial state $h_0$, budget $T$, policy $\pi$, minimum history $n_{\min}$
+\Ensure final state $h$, number of executed transitions $n$
+\State $t \gets 0$;\quad $h \gets h_0$;\quad $n \gets 0$;\quad $\mathcal{H} \gets [\,]$ \Comment{$\mathcal{H}$: consecutive computed states, excluding $h_0$}
+\While{$t < T$}
+  \State $(k, w) \gets \pi(\mathcal{H}, t, T)$ if $\lvert\mathcal{H}\rvert \ge n_{\min}$, else $(0, \cdot)$ \Comment{$k=0$: do not jump}
+  \If{$k = 0$}
+    \State $h \gets F(h; c)$;\quad $t \gets t+1$;\quad $n \gets n+1$
+    \State append $h$ to $\mathcal{H}$
+  \Else
+    \State $h \gets \sum_i w_i\, \mathcal{H}[-1-i]$ \Comment{extrapolation from the most recent computed states}
+    \State copy the attention-cache entries of loop $t-1$ into loops $t, \dots, t+k-1$ \Comment{cached decoding only}
+    \State $t \gets t+k$;\quad $\mathcal{H} \gets [\,]$ \Comment{a predicted state is not a computed state}
+  \EndIf
+\EndWhile
+\State \Return $h$, $n$
+\end{algorithmic}
+\end{algorithm}
+
+Two details of \cref{alg:jump} matter later.
+First, a predicted state never enters the history from which later predictions are made, so two jumps are always separated by at least $n_{\min}$ executed transitions. This prevents prediction errors from compounding through the predictor.
+Second, when the model decodes with an attention cache, later tokens attend to cache entries of every loop of every earlier position.
+Skipped loops produce no entries, and we fill them by copying the entries of the most recent executed loop, which is the convention Huginn's authors use for their own adaptive-compute decoding~\citep{geiping2025huginn}.
+
+\subsection{What the theory predicts for jitter around a fixed point}\label{sec:jittertheory}
+
+One degenerate trajectory deserves its own statement, because we will encounter it.
+
+\begin{proposition}[Extrapolating jitter]\label{prop:jitter}
+Suppose $h_t = h^\star + \varepsilon_t$, where the $\varepsilon_t$ are uncorrelated across steps with mean zero and $\mathbb{E}\norm{\varepsilon_t}^2 = \sigma^2$.
+Then for every extrapolation $w$ and every horizon $k \ge 1$,
+\begin{equation}
+\mathbb{E}\, E_w^2 = \sigma^2\bigl(1 + \norm{w}^2\bigr), \qquad \text{so that}\qquad \sqrt{\frac{\mathbb{E}\,E_w^2}{\mathbb{E}\,E_0^2}} = \sqrt{\frac{1 + \norm{w}^2}{2}}. \label{eq:jitter}
+\end{equation}
+The ratio does not depend on the horizon, it equals $\sqrt{k^2+k+1}$ for linear extrapolation, and it is minimized over extrapolations with memory $m$ by equal weights $w_i = 1/m$, where it equals $\sqrt{(1+1/m)/2}$.
+Moreover $\mathbb{E}\ip{v_{t+1}}{v_t} = -\sigma^2$ and $\mathbb{E}\norm{v_t}^2 = 2\sigma^2$, which corresponds to a turning angle of $120$ degrees.
+\end{proposition}
+
+\begin{proof}
+Since the weights sum to one, $h_{t+k} - \hhat_{t+k} = \varepsilon_{t+k} - \sum_i w_i \varepsilon_{t-i}$, a sum of uncorrelated terms with second moment $\sigma^2(1 + \sum_i w_i^2)$. Persistence has $\norm{w}^2 = 1$. For linear extrapolation $\norm{w}^2 = (1+k)^2 + k^2$. Minimizing $\norm{w}^2$ subject to $\sum_i w_i = 1$ gives equal weights. Finally $\ip{v_{t+1}}{v_t} = \ip{\varepsilon_{t+1}-\varepsilon_t}{\varepsilon_t - \varepsilon_{t-1}}$ has expectation $-\sigma^2$.
+\end{proof}
+
+In a trajectory of this kind there is no motion to continue: the best prediction of a future state is the fixed point, the best member of the family is the one that averages the jitter away, and polynomial extrapolation amplifies the jitter.
+The proposition gives numerical signatures (a turning angle near 120 degrees, a persistence error that is flat in the horizon, and specific error ratios) against which a measured trajectory can be checked, which we do in \cref{sec:resolution}.

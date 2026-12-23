@@ -1,0 +1,273 @@
+\section{Executive summary}\label{sec:summary}
+
+This section states what the study found and what it leaves open, so that a reader can stop here and still know the outcome.
+The idea under test is to \emph{fast-forward} a latent reasoning model: predict a future latent state from the last few computed states by a fixed weighted combination, an \emph{extrapolation}, write the prediction into the model, and skip the iterations in between.
+We tested it without any training on four models (Huginn, Ouro, Dory, and CODI), and the outcome is negative: holding the current state, which is the same computation as running fewer iterations, predicts future states better than linear or quadratic extrapolation in every setting of the models' reference configuration that we measured, and in closed loop no fast-forwarding configuration reached a better trade-off between compute and output quality than a smaller fixed budget.
+The study also explains the outcome, and the explanation is what the open questions at the end of this section build on.
+
+Follow-up experiments on Huginn took up nine of the questions that the first seven experiments had left open (\cref{sec:floor,sec:followup}).
+It confirms the outcome and corrects the explanation in two places.
+A control in 32-bit arithmetic shows that Huginn's reference configuration, which computes in 16-bit arithmetic, has a rounding floor: a level below which no change to a state can be resolved in the output and near which the state converges ever more slowly.
+A measurement of the transition's Jacobian at a single prompt position finds all eigenvalues well inside the unit circle, which offers a reason why no linear combination of past states predicts the next one well.
+The control also leaves one training-free route untested: in 32-bit arithmetic the late trajectory is predictable one step ahead, and no closed-loop run was made there (Q33).
+
+\Cref{tab:terms} gives the vocabulary needed to read the summary, and the later sections define each term in full.
+\Cref{tab:findings} lists the 22 findings with their evidence, and \cref{tab:questions} lists the questions we tried to answer with their outcomes, followed by the questions that the findings open.
+Throughout, $x\ [a, b]$ denotes an estimate with a 95\% interval over prompts.
+
+\begin{table}[!htbp]
+\centering
+\caption{Terms used in the summary, with the place of their full definition. Every later table in this section uses these terms and symbols without further explanation.}
+\label{tab:terms}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.73\textwidth}}
+\toprule
+Term & Meaning \\
+\midrule
+State, transition, budget & A latent reasoning model computes states $h_0, \dots, h_T$ by applying the same network $T$ times. One application is a transition and $T$ is the budget, counted in loops for the recurrent-depth models (Huginn, Ouro, Dory) and in latent thoughts for the continuous-thought model (CODI). The sequence of states is the trajectory (\cref{sec:models}). \\
+\addlinespace
+Extrapolation & A prediction of $h_{t+k}$ as a fixed weighted sum of the last few computed states, with weights that sum to one. The number of steps $k$ is the horizon (\cref{def:extrap}). \\
+\addlinespace
+Persistence & The extrapolation that predicts no motion, $h_{t+k} \approx h_t$. It is the baseline (\cref{tab:family}). \\
+\addlinespace
+Linear, quadratic & The extrapolations that continue the last step, or the last step and its change, for $k$ steps. Together: polynomial extrapolation (\cref{tab:family}). \\
+\addlinespace
+Jump, fast-forwarding & A jump writes an extrapolated state into the model and advances the loop counter by $k$. A run with jumps fast-forwards the model (\cref{alg:jump}). \\
+\addlinespace
+Truncation, early exit & Truncation runs a smaller fixed budget (\cref{sec:autonomy}). Early exit stops the recurrence once the step has become small relative to the state (\cref{sec:closed}). \\
+\addlinespace
+Chain-of-thought protocol, prompt pass & Huginn writes its reasoning before the answer, instead of answering directly. The prompt pass is the forward pass over the prompt, before the first token is generated (\cref{sec:tasks}). \\
+\addlinespace
+Error ratio $\rho$ & The prediction error of an extrapolation divided by the prediction error of persistence, summarized over prompts. Below one is better than persistence. We set $\rho \le 0.85$, a 15\% error reduction, as the threshold for a useful predictor (\cref{def:rho}). \\
+\addlinespace
+Turning angle $\theta$, speed ratio $r$ & The angle between two consecutive steps of the trajectory, and the length of the later step divided by the length of the earlier one (\cref{sec:turning}). \\
+\addlinespace
+Hindsight weights & Weights chosen separately for each prediction with knowledge of the true future state. No fixed weights can do better (\cref{sec:ceiling}). \\
+\addlinespace
+Resolution unit & The spacing of representable numbers in the 16-bit arithmetic of the models (bfloat16) at the magnitude of a coordinate (\cref{sec:resolution}). \\
+\addlinespace
+Agreement & The percentage of prompts whose answer equals the answer of the full-budget run (\cref{sec:closed}). \\
+\addlinespace
+Calibrated weights, memory $m$ & Weights of an extrapolation that are fitted by least squares on calibration prompts and then held fixed. The memory $m$ is the number of states the extrapolation uses (\cref{alg:calib}). \\
+\addlinespace
+16-bit and 32-bit arithmetic, rounding floor & All models run in 16-bit floating point, their reference configuration. The 32-bit control runs Huginn with the same weights in 32-bit floating point. The rounding floor is the distance at which two 16-bit runs of Huginn end once they differ at all, whatever the size of the difference (\cref{sec:floor}). \\
+\addlinespace
+Output subspace & The directions of the state along which the probabilities of the most likely next tokens change (\cref{sec:subspace}). \\
+\addlinespace
+Jacobian & The linear map that describes one transition for small displacements around a given state. Its eigenvalues and singular values say how the transition shrinks, stretches, and rotates such displacements. The largest modulus of an eigenvalue is the spectral radius, an eigenvalue close to one is a slow mode, and a matrix whose eigenvectors are far from orthogonal is non-normal (\cref{sec:jacobian}). \\
+\bottomrule
+\end{tabular}
+\end{table}
+\clearpage
+
+\subsection{Insights and findings}\label{sec:summary-findings}
+
+The findings fall into seven groups, and \cref{tab:findings} follows that order.
+F1 and F2 establish what any method that skips transitions must beat.
+F3 to F6 show that extrapolation does not predict the trajectories and why.
+F7 and F8 show that parts of the trajectories have stopped moving.
+F9 to F12 carry the conclusion from states to model outputs and to a working system.
+F13 to F22 come from the follow-up experiments and concern Huginn only.
+F13 and F14 separate rounding from the dynamics of the model.
+F15 to F19 close the remaining training-free routes and explain why they are closed.
+F20 to F22 leave the training-free scope: they concern a learned predictor, fine-tuning, and the relation between the geometry and the task.
+
+{\small
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.48\textwidth}>{\raggedright\arraybackslash}p{0.26\textwidth}}
+\caption{Insights and findings of the study. Each row gives an insight, the evidence for it with the exhibit that holds the full numbers, and what it means for fast-forwarding. Values in brackets are 95\% intervals over prompts. Together the rows say that latent trajectories contract and turn too sharply for extrapolation to predict them, that the trivial alternative of running fewer transitions is hard to beat, and that in Huginn's reference configuration rounding hides the part of the late trajectory that is predictable.}\label{tab:findings}\\
+\toprule
+Insight & Evidence & Meaning for fast-forwarding \\
+\midrule
+\endfirsthead
+\toprule
+Insight & Evidence & Meaning for fast-forwarding \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\textbf{F1.} The budget matters for some pairs of model and task only. &
+Accuracy on GSM8K rises with the budget for Ouro (\AccOuroGsmDirectTOne\% with one loop, \AccOuroGsmDirectTFour\% with four) and for Huginn under the chain-of-thought protocol (\AccHugGsmCotTEight\% with 8 loops, \AccHugGsmCotTThirtyTwo\% with 32). It is flat for Dory (\AccDoryGsmDirectTOne\% and \AccDoryGsmDirectTFour\%) and for CODI on ProsQA (\AccCodiProsTZero\% with no thought, \AccCodiProsTSix\% with six; \cref{tab:accuracy}). &
+Where accuracy is flat, truncation is a free speedup that no jump can beat. \\
+\addlinespace
+\textbf{F2.} Persistence is truncation. &
+A persistence jump of horizon $k$ in a run with budget $T$ ends in the final state of a run with budget $T-k$ (\cref{prop:auto}). Deleting one loop and running a budget of $T-1$ give the same output distribution: over \AutonomyHugPairs{} pairs of prompt and deleted loop for Huginn and \AutonomyOuroPairs{} each for Ouro and Dory, the largest difference in KL divergence is exactly \AutonomyHugMax{} (\cref{tab:floor}). &
+Every extrapolation competes with a baseline that needs no predictor. The error ratio $\rho$ measures this comparison. \\
+\addlinespace
+\textbf{F3.} Polynomial extrapolation predicts worse than persistence in every setting of the reference configuration. &
+The error ratio of linear extrapolation is at least \RobustMinRho{} (lower interval bound \RobustMinRhoLo{}) in all \RobustCells{} recorded settings, and quadratic extrapolation is worse than linear in each (\cref{tab:e1robust}). For Huginn the ratio is \RhoHugLinKOne{} at horizon one and \RhoHugLinKEight{} at horizon eight, and linear extrapolation has the smaller error in \WinHugLinKOne\% of one-step predictions (\cref{tab:e1main}). &
+The threshold $\rho \le 0.85$ is missed on the wrong side of one. The error grows with the horizon and with the order of the polynomial. \\
+\addlinespace
+\textbf{F4.} A turning angle decides the comparison. &
+One step ahead, linear extrapolation beats persistence exactly when $\cos\theta > 1/(2r)$, which requires $\theta < 60$ degrees when $r \le 1$ (\cref{prop:turn}). The measured angles are \TurnHug{}, \TurnOuro{}, \TurnDory{}, and \TurnCodiPros{} degrees and the speed ratios \SpeedRatioHug{}, \SpeedRatioOuro{}, \SpeedRatioDory{}, and \SpeedRatioCodiPros{} for Huginn, Ouro, Dory, and CODI on ProsQA (\cref{tab:geometry}). &
+The trajectories slow down while each step is close to orthogonal to the previous one. They are not smooth curves, so the analogy with diffusion samplers does not hold. \\
+\addlinespace
+\textbf{F5.} Fixed weights on the last three states recover a tenth of Huginn's next step and no more. &
+Weights fitted on calibration prompts reduce the one-step error by \CalRedHugKOne\% for Huginn, \CalRedOuroKOne\% for Ouro, and \CalRedDoryKOne\% for Dory, and by \CalRedHugKTwo\% for Huginn at horizon two. Hindsight weights reach $\rho = $ \HindHugKOne{} at horizon one and \HindHugKTwo{} at horizon two for Huginn (\cref{tab:weights}). &
+The threshold is out of reach for every three-state extrapolation at horizons of two or more. The predictable part is a short step along the last one. For Huginn's late loops the 32-bit control revises it upward (F14). \\
+\addlinespace
+\textbf{F6.} A longer memory does not help fixed weights, but the hindsight bound keeps falling. &
+For Huginn's states at the last prompt position, fitted weights on up to eight states reach $\rho = $ \MemHugBestCalKOne{} at best (with \MemHugBestMKOne{} states), and hindsight weights on eight states reach \MemHugHindEightKOne{} (\cref{tab:memory}). &
+Whatever room remains is available only to weights that adapt to the individual trajectory. F16 tests such weights. \\
+\addlinespace
+\textbf{F7.} CODI's state is a fixed point with jitter after two thoughts. &
+After the second thought, \AuditCodiChanged\% of coordinates change from one thought to the next, by a median of \AuditCodiUlps{} resolution units (\cref{tab:resaudit}). A model of noise around a fixed point, with no fitted parameter, reproduces the measurements: it predicts an error ratio of $\sqrt{7} \approx 2.65$ for linear extrapolation at horizon two against \RhoCodiProsLinKTwo{} measured, and a turning angle of 120 degrees against \TurnCodiPros{} (\cref{tab:jitter}). &
+There is no motion to extrapolate. Averaging three states reduces the error by \CalRedCodiProsKOne\% (\cref{tab:weights}), which is denoising and saves nothing, because the thoughts can be removed (F1). \\
+\addlinespace
+\textbf{F8.} The late loops of Huginn and Dory are close to idle. &
+Huginn's median change per coordinate is \AuditHugUlpsEarly{} resolution units at loop 4, \AuditHugUlpsMid{} at loop 16, and \AuditHugUlpsLate{} at loop 32, and Dory's is \AuditDoryUlpsNative{} at its native four loops (\cref{tab:resaudit}). Huginn's next-token distribution at loop 16 differs from the final one by a median of \ReadoutHugTSixteen{} nats (\cref{tab:readout}). &
+On these prompts the second half of Huginn's budget refines little. F13 and F14 separate rounding from dynamics for Huginn. For Dory the control was not run (Q26). \\
+\addlinespace
+\textbf{F9.} Output damage follows the size of the injected error, not its origin. &
+Writing one predicted state into Huginn at horizon eight changes \FlipHugPersKEight\% of answers with persistence, \FlipHugLinKEight\% with linear extrapolation, \FlipHugQuadKEight\% with quadratic extrapolation, and \FlipHugRandKEight\% with a random vector as long as the quadratic error (\cref{tab:e4huginn}). In Ouro the random vector changes the first token on \TopOuroRandKOne\% of prompts and quadratic extrapolation on \TopOuroQuadKOne\% (\cref{tab:e4short}). &
+Extrapolation errors are not benign in Huginn, and persistence, with the smallest error, does the least damage. In Ouro the direction of an error matters as well as its size. \\
+\addlinespace
+\textbf{F10.} Under cached decoding the jump itself has a cost. &
+A jump to the exact state $h_{t+1}$ in Huginn changes the first generated token on \TopHugExactKOne\% of prompts but changes \FlipHugExactKOne\% of final answers (\cref{tab:e4huginn}), because later tokens attend to cache entries that were copied for the skipped loop. &
+Any method that skips loops loses this share whatever its predictor. The attribution to the cache is no longer secure: the share equals what any change to a 16-bit state produces (F13, Q27). \\
+\addlinespace
+\textbf{F11.} Geometry predicts the size of the extrapolation error in Huginn, and there is almost nothing to select. &
+At horizon one, adding features of the recent trajectory to the loop index and the speed raises the area under the ROC curve (AUROC) for a high linear extrapolation error by \AucDeltaHugKOneS{} in Huginn and by \AucDeltaCodiProsKOneS{} in CODI on ProsQA (\cref{tab:fixedk}). An earlier analysis that pooled horizons is retired: the horizon alone predicts its label with AUROC \PoolAucKHug{} (\cref{tab:pooled}). &
+The signal is real, but it ranks predictions at which extrapolation loses by more or by less. Selectivity must be measured at a fixed horizon. \\
+\addlinespace
+\textbf{F12.} In closed loop, fast-forwarding loses to doing less. &
+Huginn's most aggressive policy executes \EfiveHugPolLoops{} of the transitions with an agreement of \EfiveHugPolAgree\%. A fixed budget of 24 loops executes \EfiveHugFixLoops{} with \EfiveHugFixAgree\%, and early exit executes \EfiveHugExitLoops{} with \EfiveHugExitAgree\% (\cref{tab:e5huginn}). In CODI on ProsQA, predicting two thoughts gives a wall-clock speedup of \EfiveCodiProsBlockSpeed{} and running three thoughts instead of six gives \EfiveCodiProsFewerThreeSpeed{} (\cref{tab:e5codi}). &
+The target of a speedup of 1.2 at unchanged quality is not met by extrapolation in any model. \\
+\addlinespace
+\textbf{F13.} In 16-bit arithmetic Huginn has a rounding floor. &
+Moving one coordinate of one state by one representable step after loop 17 leaves the final state \FuOneFinalBf\% of its norm away and changes \FuOneFlipBf\% of the answers. In 32-bit arithmetic the same change alters \FuOneFlipFp\% of the answers (\cref{tab:noise}). At loop 31 a step measures \FuStepLateBf\% of the norm of the state in 16-bit and \FuStepLateFp\% in 32-bit arithmetic (\cref{fig:precision}). &
+Over the last third of the budget the reference configuration converges ever more slowly, and its last steps are as long as rounding errors. Agreement cannot separate two interventions on Huginn once both are below the floor, which limits what F9, F10, and F12 can show. \\
+\addlinespace
+\textbf{F14.} Without rounding, Huginn's late trajectory is smooth and predictable. &
+At loop 31 the cosine between consecutive steps is \FuCosLateFp{} in 32-bit and \FuCosLateBf{} in 16-bit arithmetic (\cref{fig:precision}). At loops 25 to 31, calibrated weights on three states reach $\rho = $ \FuCalLateFp{} in 32-bit against \FuCalLateBf{} in 16-bit arithmetic, and linear extrapolation reaches \FuLinLateFp{}. At loops 9 to 16 the two precisions agree, with \FuCalEarlyFp{} and \FuCalEarlyBf{} (\cref{tab:bands}). &
+In 32-bit arithmetic the threshold $\rho \le 0.85$ is met one step ahead from loop 17 on. That linear extrapolation wins at the last loops agrees with the turning criterion (F4). Whether jumps at these loops beat truncation was not tested (Q33). \\
+\addlinespace
+\textbf{F15.} Extrapolation cannot predict the final state from the first half of the trajectory. &
+From the states up to loop 16, calibrated weights on eight states predict the final state with $\rho = $ \FuFinalCalFp{} and hindsight weights on all earlier states with \FuFinalHindFp{}, in 32-bit arithmetic (\cref{tab:final}). Reading out the predicted state after 16 loops changes agreement by \FuClDiffSixteenFp{} pp relative to truncation (\cref{tab:finalcl}), and under the chain-of-thought protocol accuracy is \FuCotCalSixteen\% against \FuCotTruncSixteen\% for truncation (\cref{tab:finalcot}). &
+Aiming at the end of the trajectory instead of the next state does not help. Truncation remains the best use of a reduced budget. \\
+\addlinespace
+\textbf{F16.} Weights computed at run time do not close the gap to hindsight weights. &
+At horizon one in 32-bit arithmetic, calibrated weights on three states reach $\rho = $ \FuRunCalFp{}, weights on three states fitted on the past of the same trajectory \FuRunOwnThreeFp{}, a geometric extrapolation \FuRunGeoFp{}, and Anderson mixing \FuRunAndersonFp{}, against a hindsight bound of \FuRunHindFp{} for eight states. In 16-bit arithmetic the weights fitted on the trajectory's past are better than calibrated ones by at most $0.02$ (\cref{tab:runtime}). &
+The room between fixed and hindsight weights (F6) is not reached by the adaptive methods we tried. Anderson mixing, the standard accelerator of fixed-point iterations, is worse than persistence. \\
+\addlinespace
+\textbf{F17.} A smaller state error is visible in the output only without rounding, and a random error is no worse. &
+Written into the model with no loop skipped, every candidate state changes between \FuInjFlipMinBf\% and \FuInjFlipMaxBf\% of the answers in 16-bit arithmetic. In 32-bit arithmetic, weights calibrated for the loop have \FuInjCalErrFp{} of the state error of persistence and \FuInjCalKlFp{} of its output divergence, and a random error with \FuInjRandErrFp{} of the state error of persistence has \FuInjRandKlFp{} of its divergence (\cref{tab:inject}). &
+F9 extends to errors below that of persistence: an extrapolation with a smaller state error changes the output less, whatever the origin of the error. The reference configuration cannot show it. \\
+\addlinespace
+\textbf{F18.} The part of the state that the final readout depends on turns more sharply, and the first answer token is decided early. &
+In 32-bit arithmetic the turning angle is \FuAngFullFp{} degrees in the full state and \FuAngFisherFp{} degrees in the output subspace, where calibrated weights reach $\rho = $ \FuCalFisherFp{} against \FuCalFullFp{} in the full state (\cref{tab:subspace}). The most likely next token after the prompt equals the final one on \FuTopTwelveFp\% of prompts at loop 12 and on \FuTopTwentyFp\% at loop 20, in 32-bit arithmetic (\cref{tab:converge}). Truncation at 24 loops reproduces \FuClTruncTwentyFourFp\% of the 32-loop answers (\cref{tab:finalcl}). &
+Pooled over loops there is no smoother subspace where the readout looks. The first token is decided before the trajectory becomes predictable (F14), and the late loops still change a part of the answers. \\
+\addlinespace
+\textbf{F19.} A position's own dynamics have no slow modes, and the transition is non-normal. &
+At loop 16 the cosine between consecutive steps is \FuJacCosActual{} as measured and \FuJacCosLinear{} as predicted by the Jacobian. The Jacobian at the last prompt position has a spectral radius of \FuJacRadius{}, a largest singular value of \FuJacSvMax{}, and a median singular value of \FuJacSvMed{} (\cref{tab:jacobian}). A share of \FuJacNegShare{} of its eigenvalues has a negative real part (\cref{tab:jacobian}). &
+The turning is a generic property of a map that keeps about a quarter of a typical direction along itself and rotates the rest. Within one position there is no subspace of steady drift for Anderson mixing, a longer memory, or a projection to use. The coupled map over all positions was not measured. \\
+\addlinespace
+\textbf{F20.} A small learned predictor beats the hindsight bound of the same arithmetic, and the prompt adds nothing. &
+In 16-bit arithmetic a causal transformer with about 2\% of Huginn's parameters predicts the next state with $\rho = $ \FuLearnTfm{}, against \FuLearnCal{} for calibrated weights and a hindsight bound of \FuLearnTfmHindEight{} for eight states. Without access to the prompt embedding it reaches \FuLearnTfmNoCtx{}, and a network that sees one position at a time reaches \FuLearnMlp{} (\cref{tab:learned}). &
+The bound of F5 and F6 limits linear predictors only. What the nonlinear predictor learns is a cheap, partial copy of the transition. It was not run in closed loop (Q29). \\
+\addlinespace
+\textbf{F21.} Short fine-tuning raises the agreement of direct answers at 8 loops only, and straightens the trajectory at the price of the function. &
+After distilling two transitions into one, agreement of direct answers at 8 loops rises by \FuFtTwoDirDiffEight{} pp, and chain-of-thought accuracy at 8 loops changes by \FuFtTwoCotDiffEight{} pp (\cref{tab:finetune}). A penalty on turning lowers the turning angle from \FuFtOrigAngle{} to \FuFtTurnAngle{} degrees (\cref{tab:ftgeom}) and leaves a chain-of-thought accuracy of \FuFtTurnCotSixteen\% at 16 loops (\cref{tab:finetune}). &
+The geometry can be trained and the function is hard to keep. Distillation makes the trajectory turn more, so fewer loops and extrapolation are opposed goals in this recipe. One run per arm. \\
+\addlinespace
+\textbf{F22.} The geometry says little about the task beyond length and confidence. &
+On GSM8K, adding 32 features of the trajectories to the length of the text and the confidence of the output changes the AUROC for a correct answer by \FuTaskAdd{}. The straightness of the prompt pass correlates with the number of operations of a synthetic problem at \FuTaskStraightRaw{}, and at \FuTaskStraightPartial{} given the prompt length (\cref{tab:task,tab:taskfeat}). &
+Trajectory features are not a shortcut to difficulty or correctness in the reference configuration. A budget rule built on geometry should be compared against one built on length and confidence. \\
+\end{longtable}
+}
+
+\subsection{Questions and their status}\label{sec:summary-questions}
+
+\Cref{tab:questions} has two parts.
+The first part lists the questions this study tried to answer, with the outcome each one received. Q1 to Q13 are the questions of the first seven experiments, and Q14 to Q17, Q20 to Q23, and Q25 were open after them and are answered for Huginn by the follow-up experiments.
+The second part lists the questions that are open now, each with the finding that motivates it and the kind of work it would take. Q18, Q19, and Q24 are carried over, and Q26 to Q33 are raised by the follow-up experiments.
+We regard Q27, Q28, and Q33 as the most urgent, because each needs only a small run. The first two decide how the earlier results for Huginn should be read, and the third tests the one configuration in which the predictability threshold is met.
+We regard Q18 and Q32 as the most promising routes to a speedup: the methods that already work are truncation and early exit, so the findings are best used to stop well, and the one predictor that beat the linear bound is a nonlinear approximation of the transition and not a weighting of past states.
+\Cref{sec:next} discusses the open questions in more detail.
+
+{\small
+\setlength{\tabcolsep}{4pt}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.49\textwidth}}
+\caption{Questions and their status. Part A: questions this study tried to answer, with the outcome and the findings of \cref{tab:findings} that support it. Part B: questions that are open, with their motivation and the work they require, where ``small run'' and ``new experiment'' mean new model runs without training, and ``needs training'' lies outside the training-free scope of this study. The fast-forwarding questions of part A are answered in the negative. The open questions of part B concern the precision of the arithmetic, stopping well, approximating the transition instead of extrapolating the state, and training.}\label{tab:questions}\\
+\toprule
+Question & Status & Outcome (part A) or motivation (part B) \\
+\midrule
+\endfirsthead
+\toprule
+Question & Status & Outcome (part A) or motivation (part B) \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{3}{l}{\textbf{Part A. Questions this study tried to answer}} \\
+\addlinespace
+\textbf{Q1.} Does our step-by-step execution of the models reproduce their native execution? & Answered: yes & Replay is exact and the differences to native execution are within numerical tolerance for all models (\cref{tab:audit}). \\
+\addlinespace
+\textbf{Q2.} Does the answer depend on the budget, so that there is computation worth keeping? & Answered: for some models & Yes for Ouro and for Huginn under the chain-of-thought protocol. No for Dory and CODI, whose accuracy is flat in the budget (F1). \\
+\addlinespace
+\textbf{Q3.} Is holding the state through a jump the same as running a smaller budget? & Answered: yes & Exactly, for the three recurrent-depth models (F2). Persistence is therefore the baseline for everything else. \\
+\addlinespace
+\textbf{Q4.} Does linear or quadratic extrapolation predict future states better than persistence? & Answered: no & Worse in all \RobustCells{} recorded settings (\cref{tab:e1robust}), by a margin that grows with the horizon (F3). \\
+\addlinespace
+\textbf{Q5.} Why does polynomial extrapolation fail? & Answered & Consecutive steps turn by \TurnHug{} degrees in Huginn and by more in the other models while the speed falls, and a linear win requires less than 60 degrees (F4, \cref{tab:geometry}). \\
+\addlinespace
+\textbf{Q6.} Can other fixed weights on the last three states reach a 15\% error reduction? & Answered: no & The reduction is \CalRedHugKOne\% for Huginn one step ahead (\cref{tab:weights}), smaller beyond, and close to zero for Ouro and Dory, and hindsight weights show that no three-state weights could reach it at horizons of two or more (F5). CODI reaches it by denoising a stopped state (F7). \\
+\addlinespace
+\textbf{Q7.} Does a longer memory help? & Answered: no, for fixed weights & Fitted weights on up to eight states stay above the threshold for Huginn, Ouro, and Dory (F6, \cref{tab:memory}). \\
+\addlinespace
+\textbf{Q8.} Are the states still moving late in the budget? & Answered: in part & CODI is not after two thoughts (F7). Huginn and Dory move by a few resolution units per loop late in the budget (F8). For Huginn the late motion in 16-bit arithmetic is rounding (Q14). \\
+\addlinespace
+\textbf{Q9.} Can the recent trajectory tell when extrapolation will fail? & Answered: yes for Huginn. First analysis retired & At a fixed horizon, yes for Huginn, no for CODI, and inconclusive for Ouro and Dory (\cref{tab:fixedk}). It does not help, because there are almost no predictions at which linear extrapolation wins (F3, F11). \\
+\addlinespace
+\textbf{Q10.} Does an error in the state become an error in the output, and are extrapolation errors more benign than random ones? & Answered: yes, and no & Output change grows with the size of the injected error. In Huginn a random error of equal size does the same damage (F9). Dory is insensitive to all candidates and CODI changes at most \MaxFlipCodiPros\% of answers (\cref{tab:e4short,tab:e4codi}). \\
+\addlinespace
+\textbf{Q11.} Does a jump preserve the output when the predicted state is exact? & Answered: in part & The first token is preserved, but \FlipHugExactKOne\% of Huginn's answers change (F10, \cref{tab:e4huginn}). We attributed the change to the copied cache entries, and F13 leaves the cause open (Q27). \\
+\addlinespace
+\textbf{Q12.} Does fast-forwarding beat a smaller fixed budget and early exit in closed loop? & Answered: no & Not in any of the four models (F12, \cref{fig:frontier}). In Ouro a policy that uses the trajectory does no better than random jumps (\cref{tab:e5ouro}). \\
+\addlinespace
+\textbf{Q13.} Does predicting a block of thoughts accelerate CODI? & Answered: no & Running fewer thoughts is faster at the same accuracy (F12, \cref{tab:e5codi}). \\
+\addlinespace
+\textbf{Q14.} Is the late motion of the states arithmetic rounding or model dynamics? & Answered for Huginn: both & In 16-bit arithmetic the steps nearly stop shrinking over the last third of the budget, and the last ones are as long as rounding errors. In 32-bit arithmetic the steps keep shrinking and straighten (F13, F14, \cref{fig:precision}). The control was not run for Ouro, Dory, and CODI (Q26). \\
+\addlinespace
+\textbf{Q15.} Is the predictable tenth of Huginn's next step visible in the output? & Answered: only in 32-bit arithmetic & In 16-bit arithmetic every written state changes the same share of answers (F13). In 32-bit arithmetic the calibrated extrapolation has \FuInjCalKlFp{} of the output divergence of persistence, and a random error with a larger state error has \FuInjRandKlFp{} (F17, \cref{tab:inject}). \\
+\addlinespace
+\textbf{Q16.} Can the final state be predicted from the first half of the trajectory? & Answered: no & From loop 16 the best calibrated weights reach $\rho = $ \FuFinalCalFp{} and hindsight weights \FuFinalHindFp{} (\cref{tab:final}). Reading out the predicted state does not improve on truncation in either precision or under the chain-of-thought protocol (F15, \cref{tab:finalcl,tab:finalcot}). \\
+\addlinespace
+\textbf{Q17.} Can weights computed from the trajectory at run time use the room that fixed weights cannot? & Answered: no & Weights fitted on the trajectory's own past are worse than calibrated weights in 32-bit arithmetic and better by at most $0.02$ in 16-bit arithmetic, and Anderson mixing~\citep{anderson1965iterative} is worse than persistence with $\rho = $ \FuRunAndersonFp{} (F16, \cref{tab:runtime}). \\
+\addlinespace
+\textbf{Q20.} Is the part of the trajectory that the output depends on smoother than the state? & Answered: no & Pooled over loops, it turns by \FuAngFisherFp{} degrees against \FuAngFullFp{} in the full state, in 32-bit arithmetic (F18, \cref{tab:subspace}). \\
+\addlinespace
+\textbf{Q21.} Why do consecutive steps turn so sharply in the recurrent-depth models? & Answered in part, for Huginn & From loop 8 on the linearization of the transition reproduces the turn. The Jacobian of a single position has a spectral radius of \FuJacRadius{}, no slow modes, and is non-normal. A share of \FuJacNegShare{} of its eigenvalues has a negative real part, so the turning is rotation and not alternation in sign (F19, \cref{tab:jacobian,fig:jacobian}). The coupled map over all positions was not measured. \\
+\addlinespace
+\textbf{Q22.} Can a learned predictor that sees the prompt beat the hindsight bound? & Answered: yes, without the prompt & In 16-bit arithmetic a transformer with about 2\% of Huginn's parameters reaches $\rho = $ \FuLearnTfm{} against a bound of \FuLearnTfmHindEight{}, and \FuLearnTfmNoCtx{} without the prompt embedding (F20, \cref{tab:learned}). Whether it accelerates the model is open (Q29). \\
+\addlinespace
+\textbf{Q23.} Can a model be trained so that it can be fast-forwarded? & Answered: not by one short run & Distillation of two transitions into one raises direct agreement at 8 loops by \FuFtTwoDirDiffEight{} pp and changes chain-of-thought accuracy by \FuFtTwoCotDiffEight{} pp (\cref{tab:finetune}). A turning penalty straightens the trajectory and destroys the function (F21, \cref{tab:ftgeom}). Q30 and Q31 follow up. \\
+\addlinespace
+\textbf{Q25.} Do the turning angle and the speed say something about the problem, such as its difficulty or whether the answer will be correct? & Answered: little & On GSM8K the geometry adds \FuTaskAdd{} to the AUROC of length and confidence for a correct answer, and its correlation with the number of operations is mostly a correlation with the prompt length (F22, \cref{tab:task,tab:taskfeat}). \\
+\addlinespace
+\midrule
+\multicolumn{3}{l}{\textbf{Part B. Open questions}} \\
+\addlinespace
+\textbf{Q18.} Can a calibrated stopping rule beat the fixed budget? & Open: new experiment & Persistence is truncation (F2), and the recent trajectory predicts the size of the next step in Huginn (F11). The follow-up experiments add two reference points: the readout of the prompt pass settles between loops 12 and 20 (F18), and in 16-bit arithmetic the last steps are as long as rounding errors (F13). Early exit already reaches high agreement (F12) but pays for evaluating its criterion, with a wall-clock speedup of \EfiveHugExitSpeed{} (\cref{tab:e5huginn}). A rule for each prompt or each prompt position should be compared against one built on length and confidence (F22). \\
+\addlinespace
+\textbf{Q19.} Can the cache entries of skipped loops be represented better than by copying? & Open: after Q27 & The question assumed that the copied entries change Huginn's answers (F10). If Q27 finds that the change is what the rounding floor produces for any difference between two runs, copying is good enough and this question is closed. \\
+\addlinespace
+\textbf{Q24.} Do the conclusions hold where the latent computation is needed? & Open: new experiment & Huginn's direct answers are near zero accuracy and CODI answers as well without thoughts (F1). The follow-up experiments used the chain-of-thought protocol on \FuCotN{} and \FuFtCotN{} prompts (\cref{tab:finalcot,tab:finetune}) and reached the same conclusions with wide intervals. Larger samples and continuous-thought models that fail without their thoughts are still missing. \\
+\addlinespace
+\textbf{Q26.} Do the findings for Ouro, Dory, and CODI survive a 32-bit control? & Open: small run & The control changed the picture of Huginn's late loops (F13, F14). CODI's jitter around a fixed point (F7) and Dory's nearly idle loops (F8) were measured in 16-bit arithmetic only, and jitter at the resolution of the arithmetic is what a rounding floor looks like. The same three measurements as in \cref{sec:floor} decide it. \\
+\addlinespace
+\textbf{Q27.} Is the cost of copied cache entries real? & Open: small run & On the prompts of \cref{sec:visible}, an exact-state jump changes \FuSkipExactFlip\% of Huginn's answers in 16-bit arithmetic, the same share as any change to a state without a skipped loop (\cref{tab:inject}). The same jump in 32-bit arithmetic separates the cache from the floor. If the cost disappears, F10 is retired, Q19 is closed, and early exit loses less than F12 reports. \\
+\addlinespace
+\textbf{Q28.} Does the rounding floor cost accuracy, and does it set the useful budget? & Open: small run & The last steps of a 16-bit run are as long as rounding errors (F13), and under the chain-of-thought protocol accuracy is \FuCotTruncTwentyFour\% at 24 loops and \FuCotFullAcc\% at 32 (\cref{tab:finalcot}). Accuracy in both precisions at 24, 32, and more loops, on a sample large enough to resolve a few points, shows whether the last loops of the reference configuration can be dropped for free and whether 32-bit arithmetic makes a larger budget useful. \\
+\addlinespace
+\textbf{Q29.} Does the learned predictor accelerate Huginn in closed loop? & Open: new experiment & The predictor of F20 was scored on recorded trajectories only. Its error is \FuLearnTfm{} of the persistence error (\cref{tab:learned}), and output change follows the size of the error (F17), so a jump on its prediction is expected to gain little over truncation. The untested use is as a draft that the next true transition corrects, at horizons above one. At horizon four its error ratio is \FuLearnTfmFour{} against a hindsight bound of \FuLearnTfmFourHindEight{} (\cref{tab:learned}). It should be trained and tested in 32-bit arithmetic, since late 16-bit targets are rounding errors (F13). \\
+\addlinespace
+\textbf{Q30.} Can training straighten the trajectory without changing the function? & Open: needs training & A turning penalty brings the turning angle to \FuFtTurnAngle{} degrees (\cref{tab:ftgeom}), inside the region where linear extrapolation wins, and the model stops working (F21). One run with one weighting of the loss does not show that the two goals conflict. F19 suggests that they may: the turning comes from the non-normal structure of the whole map and not from a few modes that could be removed. \\
+\addlinespace
+\textbf{Q31.} Why does distillation help direct answers and not a chain of thought? & Open: new experiment & The gain of F21 at 8 loops disappears when Huginn writes its reasoning (\cref{tab:finetune}). Either errors accumulate over generated tokens through the cache, or generated tokens need the loops that prompt positions can spare. Runs with different budgets for the prompt pass and for generated tokens separate the two. \\
+\addlinespace
+\textbf{Q32.} Is a partial transition a better training-free predictor than any extrapolation? & Open: new experiment & A position's own state causes a share of \FuJacSelfMid{} of its next step (\cref{tab:jacobian}), and a learned network that sees one position at a time reaches $\rho = $ \FuLearnMlp{} in 16-bit arithmetic, below the linear bound in the same arithmetic (F19, F20, \cref{tab:learned}). A cheap approximation of the transition itself, such as the recurrent block with attention served from the cache of the previous loop or a subset of its four layers, may therefore predict the next state better than any combination of past states, with no training. \\
+\addlinespace
+\textbf{Q33.} Do one-step jumps at late loops beat truncation in 32-bit arithmetic? & Open: small run & In 32-bit arithmetic calibrated weights reach $\rho = $ \FuCalMidFp{} at loops 17 to 24 and \FuCalLateFp{} at loops 25 to 31 (\cref{tab:bands}), below the threshold of $0.85$ (F14). These loops still change answers: truncation at 24 loops reproduces \FuClTruncTwentyFourFp\% of the 32-loop answers (\cref{tab:finalcl}). A calibrated state written after loop 17 has \FuInjCalKlSixteenFp{} of the output divergence of removing the loop (\cref{tab:injanchor}). A predicted final state did not help (F15), and jumps that the following transitions correct were not tried. The test is the closed-loop experiment of \cref{sec:closed} in 32-bit arithmetic, against truncation at equal cost. \\
+\end{longtable}
+}
