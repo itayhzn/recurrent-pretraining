@@ -15,6 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, os.environ.get("HARNESS_DIR", os.getcwd()))
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
@@ -24,7 +25,10 @@ import followup_approx as fa  # noqa: E402
 import followup_flow as ff  # noqa: E402
 import followup_huginn as fh  # noqa: E402
 import run_experiments as rx  # noqa: E402
+import bench as bm  # noqa: E402
 from followup_huginn import log  # noqa: E402
+
+ff.REPOS["ouro26"] = "ByteDance/Ouro-2.6B"
 
 
 # ======================================================================================================================
@@ -110,10 +114,10 @@ def _masked_sdpa(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, **kw):
 
 class WaveCache:
     """Keys and values per slot (prelude layer, loop x core layer, coda layer) and position. A call covers several
-    columns: row r is one token at position pos[r]; its slot is base + stride * depth[r]."""
+    columns: row r is one token at position pos[r]; its slot is base + stride * depth[r]. Ouro has core layers only."""
 
     def __init__(self, ad, T, max_len):
-        self.P, self.C, self.T, self.max_len = ad.P, ad.C, T, max_len
+        self.P, self.C, self.T, self.max_len = getattr(ad, "P", 0), ad.C if hasattr(ad, "C") else ad.L, T, max_len
         self.k, self.v = {}, {}
         self.pos = self.depth = None
 
@@ -154,11 +158,31 @@ class WaveCache:
         _MASK = None
 
 
-def wave_freqs(ad, x, pos):
+def wave_ctx(ad, emb, pos):
+    """Block context of several columns, one token each, at the given positions."""
     m = ad.model
-    if hasattr(m, "freqs_cis"):
-        return m.freqs_cis[:, pos].transpose(0, 1)
-    return m.rotary_emb(x, pos[:, None])
+    if isinstance(ad, ff.OuroLike):
+        p = pos[:, None]
+        return rx.Ctx(emb=emb, extra=dict(pe=m.model.rotary_emb(emb, p), pos=p, cp=pos), S=1, start=0)
+    fr = m.freqs_cis[:, pos].transpose(0, 1) if hasattr(m, "freqs_cis") else m.rotary_emb(emb, pos[:, None])
+    return rx.Ctx(emb=emb, extra=dict(freqs=fr), S=1, start=0)
+
+
+def new_column(ad, cache, tok, p, seed):
+    """Embedding (and prelude layers, if the model has them) of one new token."""
+    ids = torch.tensor([[tok]], device=ad.device)
+    if isinstance(ad, ff.OuroLike):
+        x = ad.model.model.embed_tokens(ids)
+        return dict(pos=p, tok=tok, depth=0, emb=x, h=x, guess=None)
+    pos = torch.tensor([p], device=ad.device)
+    cache.rows(pos, pos * 0)
+    x = ad.model.transformer.wte(ids)
+    if ad.emb_scale != 1:
+        x = x * ad.emb_scale
+    fr = wave_ctx(ad, x, pos).extra["freqs"]
+    for i, blk in enumerate(ad.model.transformer.prelude):
+        x = blk(x, fr, torch.tensor(i), None, cache)
+    return dict(pos=p, tok=tok, depth=0, emb=x, h=ad.init_state(rx.Ctx(emb=x, extra={}, S=1, start=p), seed, p), guess=None)
 
 
 def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_cols=None):
@@ -185,25 +209,13 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
             stop = is_stop(ad, toks, stop_fn)
             while not stop and len(toks) < max_new:
                 if spawn is not None and (max_cols is None or len(cols) < max_cols):
-                    p, tok = spawn
-                    pos = torch.tensor([p], device=dev)
-                    cache.rows(pos, pos * 0)
-                    x = ad.model.transformer.wte(torch.tensor([[tok]], device=dev))
-                    if ad.emb_scale != 1:
-                        x = x * ad.emb_scale
-                    fr = wave_freqs(ad, x, pos)
-                    for i, blk in enumerate(ad.model.transformer.prelude):
-                        x = blk(x, fr, torch.tensor(i), None, cache)
-                    c = dict(pos=p, tok=tok, depth=0, emb=x, guess=None)
-                    c["h"] = ad.init_state(rx.Ctx(emb=x, extra={}, S=1, start=p), seed, p)
-                    cols.append(c)
+                    cols.append(new_column(ad, cache, spawn[1], spawn[0], seed))
                     spawn = None
                 # one loop for every column
                 pos = torch.tensor([c["pos"] for c in cols], device=dev)
                 cache.rows(pos, torch.tensor([c["depth"] for c in cols], device=dev))
                 emb = torch.cat([c["emb"] for c in cols])
-                ctx = rx.Ctx(emb=emb, extra=dict(freqs=wave_freqs(ad, emb, pos)), S=1, start=0)
-                h = ad.run_block(ad.teacher, torch.cat([c["h"] for c in cols]), ctx, ad.P, cache)
+                h = ad.run_block(ad.teacher, torch.cat([c["h"] for c in cols]), wave_ctx(ad, emb, pos), cache.P, cache)
                 stats["ticks"] += 1
                 stats["col_loops"] += len(cols)
                 stats["width"] = max(stats["width"], len(cols))
@@ -217,8 +229,7 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
                 if rd:
                     rows = torch.tensor(rd, device=dev)
                     cache.rows(pos[rows], rows * 0)
-                    sub = rx.Ctx(emb=emb[rows], extra=dict(freqs=wave_freqs(ad, emb[rows], pos[rows])), S=1, start=0)
-                    top = ad.readout(h[rows], sub, cache)[:, -1].argmax(-1).tolist()
+                    top = ad.readout(h[rows], wave_ctx(ad, emb[rows], pos[rows]), cache)[:, -1].argmax(-1).tolist()
                     for r, g in zip(rd, top):
                         if r >= len(cols):
                             break  # this column was dropped by a changed guess to its left
@@ -247,13 +258,13 @@ def setup(args, exp):
     proto, bench = args.protocol, args.bench
     st = fh.stage_dir(args, f"{exp}_{bench}_{proto}")
     exs = fh.shard(fa.test_set(args, bench, args.n), args)
-    stop = None if (ad.chat or proto == "free") else ff.stop_cot_base
+    stop = bm.stop_rule(ad, exs[0].get("kind", "num"), proto) if exs else None
     log(f"{exp}[{bench}/{proto}] {len(exs)} prompts")
 
     def items():
         for j, ex in enumerate(exs):
             if ex["id"] not in st.done_ids:
-                yield ex, ff.prompt_ids(ad, ex, proto), rx.example_seed(ex["id"])
+                yield ex, bm.prompt_ids(ad, ex, proto, not args.zero_shot), rx.example_seed(ex["id"])
                 st.example_done(ex["id"], flush_every=1)
                 log(f"{exp}[{bench}/{proto}] {j + 1}/{len(exs)}")
         st.finish({})
@@ -280,9 +291,11 @@ def exp_settle(args):
 def exp_closed(args):
     ad, st, items, row, stop = setup(args, "closed")
     for ex, ids, seed in items():
-        for T in args.loops:
-            g = gen(ad, ids, seed, T, args.max_new, stop)
-            st.add("runs", row(ex, g, kind="fixed", T=T, eps=0.0, mean_loops=float(T)))
+        for T in args.loops:  # the wavefront gives the same text as plain decoding, in less time
+            wave = args.wave_min <= T
+            g = wave_gen(ad, ids, seed, T, args.max_new, stop, "restart", 2) if wave else gen(ad, ids, seed, T, args.max_new, stop)
+            st.add("runs", row(ex, g, kind="fixed", T=T, eps=0.0, mean_loops=float(T), wave=int(wave), ticks=g.get("ticks", 0),
+                               col_loops=g.get("col_loops", 0), restarts=g.get("restarts", 0)))
         for eps in args.eps:
             g = gen(ad, ids, seed, ad.T, args.max_new, stop, eps=eps)
             st.add("runs", row(ex, g, kind="exit", T=ad.T, eps=eps, mean_loops=float(np.mean(g["loops"][1:] or [ad.T]))))
@@ -311,5 +324,7 @@ if __name__ == "__main__":
     ap = ff.build_parser()
     ap.add_argument("--loops", type=int, nargs="*", default=[], help="total loop counts (default: the model's own)")
     ap.add_argument("--eps", type=float, nargs="*", default=[], help="closed: thresholds of the adaptive exit")
+    ap.add_argument("--wave-min", type=int, default=10**6, help="closed: use the wavefront decoder from this many loops on")
+    ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
     fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, wf=exp_wf), parser=ap)
