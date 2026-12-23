@@ -376,6 +376,7 @@ def batch_size(ad, T, max_len, gb):
 def batch_gen(ad, prompts, T, max_new, gb, eps=None):
     """Greedy decoding with T loops (or the adaptive exit of `gen`); a finished prompt gives its place to the next one."""
     set_loops(ad, T)
+    torch.cuda.empty_cache()  # the caches of the previous loop count have other shapes
     dev, max_len = ad.device, max(map(len, prompts)) + max_new + 2
     B, own = min(len(prompts), batch_size(ad, T, max_len, gb)), getattr(ad, "own_cache", False)
     out, todo, live, steps, t0 = [None] * len(prompts), list(range(len(prompts)))[::-1], {}, 0, time.time()
