@@ -388,7 +388,7 @@ def exp_width(args):
             size = (ad.T if nm[0] == "core" else 1, nh, L, hd)
             c.k[nm], c.v[nm] = (torch.randn(size, device=dev, dtype=ad.dtype) for _ in range(2))
         F.scaled_dot_product_attention = _masked_sdpa
-        for n in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+        for i, n in enumerate((8, 8, 8, 1, 2, 4, 8, 16, 32, 64, 128, 256)):  # the first three only warm up
             pos, dep = L - 1 - torch.arange(n, device=dev) % 32, torch.arange(n, device=dev) % ad.T
             x = torch.randn(n, 1, ad.d, device=dev, dtype=ad.dtype)
 
@@ -401,8 +401,10 @@ def exp_width(args):
                 ad.readout(x, wave_ctx(ad, x, pos), c)[:, -1].argmax(-1).tolist()
 
             try:
-                st.add("runs", dict(rows=n, block_s=med(block), readout_s=med(read), column_s=med(lambda: new_column(ad, c, 5, L - 1, 1)),
-                                    T=ad.T, dtype=args.dtype, gpu=torch.cuda.get_device_name(0)))
+                r = dict(rows=n, block_s=med(block), readout_s=med(read), column_s=med(lambda: new_column(ad, c, 5, L - 1, 1)),
+                         T=ad.T, dtype=args.dtype, gpu=torch.cuda.get_device_name(0))
+                if i >= 3:
+                    st.add("runs", r)
             except torch.OutOfMemoryError:
                 log(f"width: out of memory at {n} rows")
                 break
