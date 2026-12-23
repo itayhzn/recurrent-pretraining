@@ -277,8 +277,19 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
 # Experiments
 # ======================================================================================================================
 
-def setup(args, exp):
+def load(args):
     ad = ff.get_adapter(args)
+    if args.dtype == "bf16":  # weights only: rotary tables stay in single precision
+        for q in ad.model.parameters():
+            q.data = q.data.to(torch.bfloat16)
+        ad.dtype = torch.bfloat16
+        # PyTorch prefers the cuDNN attention kernel here, which compiles for about 0.4 s at every new sequence length.
+        torch.backends.cuda.enable_cudnn_sdp(False)
+    return ad
+
+
+def setup(args, exp):
+    ad = load(args)
     proto, bench = args.protocol, args.bench
     if args.block is not None:
         args.shard = (args.block, args.block_size)
@@ -330,7 +341,13 @@ def exp_closed(args):
 
 def exp_wf(args):
     ad, st, items, row, stop = setup(args, "wf")
+    warm = False
     for ex, ids, seed in items():
+        if not warm:  # the first calls of a process are slow: run both decoders once without recording
+            for _ in range(2):
+                gen(ad, ids, seed, ad.T, 60, None)
+                wave_gen(ad, ids, seed, ad.T, 60, None)
+            warm = True
         for T in args.loops or [ad.T]:
             for temp in args.temps:
                 kw = dict(temp=temp)
@@ -339,7 +356,7 @@ def exp_wf(args):
                 top = ref["rec"][:, 0]
                 settle = [T - int(np.argmax((r != r[-1])[::-1])) + 1 if (r != r[-1]).any() else 1 for r in top]
                 plain = gen(ad, ids, seed, T, args.max_new, stop, **kw)
-                meta = dict(T=T, temp=temp, n_prompt=len(ids))
+                meta = dict(T=T, temp=temp, n_prompt=len(ids), dtype=args.dtype, gpu=torch.cuda.get_device_name(0))
                 st.add("runs", row(ex, plain, policy="plain", every=1, same=int(plain["tokens"] == ref["tokens"]), **meta))
                 for pol in args.policies:
                     name, _, ev = pol.partition("@")
@@ -351,6 +368,49 @@ def exp_wf(args):
                                        decode_s=g["decode_s"], settle_sum=int(np.sum(settle[1:-1])) + T, **meta))
 
 
+def exp_width(args):
+    """Time of one block call, one readout and one new column against the number of columns advanced together."""
+    ad = load(args)
+    st, L, dev, cfg = fh.stage_dir(args, "width"), 600, ad.device, ad.model.config
+    nh, hd = cfg.num_key_value_heads, getattr(cfg, "head_dim", None) or ad.d // cfg.num_attention_heads
+
+    def med(f, n=40):
+        ts = []
+        for _ in range(n):
+            t = sync(ad)
+            f()
+            ts.append(sync(ad) - t)
+        return float(np.median(ts))
+
+    with torch.inference_mode():
+        c = WaveCache(ad, ad.T, L)
+        for nm in [("core", i) for i in range(c.C)] + [("pre", i) for i in range(c.P)] + [("coda", i) for i in range(8)]:
+            size = (ad.T if nm[0] == "core" else 1, nh, L, hd)
+            c.k[nm], c.v[nm] = (torch.randn(size, device=dev, dtype=ad.dtype) for _ in range(2))
+        F.scaled_dot_product_attention = _masked_sdpa
+        for n in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+            pos, dep = L - 1 - torch.arange(n, device=dev) % 32, torch.arange(n, device=dev) % ad.T
+            x = torch.randn(n, 1, ad.d, device=dev, dtype=ad.dtype)
+
+            def block():
+                c.rows(pos, dep)
+                ad.run_block(ad.teacher, x, wave_ctx(ad, x, pos), c.P, c)
+
+            def read():
+                c.rows(pos, dep * 0)
+                ad.readout(x, wave_ctx(ad, x, pos), c)[:, -1].argmax(-1).tolist()
+
+            try:
+                st.add("runs", dict(rows=n, block_s=med(block), readout_s=med(read), column_s=med(lambda: new_column(ad, c, 5, L - 1, 1)),
+                                    T=ad.T, dtype=args.dtype, gpu=torch.cuda.get_device_name(0)))
+            except torch.OutOfMemoryError:
+                log(f"width: out of memory at {n} rows")
+                break
+        c.done()
+        F.scaled_dot_product_attention = _sdpa
+    st.finish({})
+
+
 if __name__ == "__main__":
     ap = ff.build_parser()
     ap.add_argument("--loops", type=int, nargs="*", default=[], help="total loop counts (default: the model's own)")
@@ -360,6 +420,7 @@ if __name__ == "__main__":
     ap.add_argument("--block", type=int, default=None, help="only prompts [block, block + 1) * block size, instead of a shard")
     ap.add_argument("--block-size", type=int, default=32)
     ap.add_argument("--temps", type=float, nargs="*", default=[0.0], help="wf: sampling temperatures (0: greedy)")
+    ap.add_argument("--dtype", default="fp32", choices=["fp32", "bf16"])
     ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
-    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, wf=exp_wf), parser=ap)
+    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, wf=exp_wf, width=exp_width), parser=ap)
