@@ -4,6 +4,7 @@ exp settle   greedy decoding with T loops; after every loop the next token is re
              we know at which loop the top token stops changing (its settling loop)
 exp closed   what a user could do instead: decoding with fewer loops, and leaving the loop once the readout stops moving
 exp wf       a wavefront decoder: the tokens in flight sit at different loops and advance in one batched block call
+exp batch    the accuracy part of `closed` with plain decoding of many prompts at once (for the models with long reasoning)
 
 The model adapters, prompts and scoring come from the harness on branch reasoning-traj-curv. Run this file with that
 branch's colab/ directory as the working directory. Everything runs in float32 (in bfloat16, rounding alone changes answers).
@@ -26,9 +27,11 @@ import followup_flow as ff  # noqa: E402
 import followup_huginn as fh  # noqa: E402
 import run_experiments as rx  # noqa: E402
 import bench as bm  # noqa: E402
+import dory2 as d2  # noqa: E402
 from followup_huginn import log  # noqa: E402
 
-ff.REPOS["ouro26"] = "ByteDance/Ouro-2.6B"
+ff.REPOS.update(ouro26="ByteDance/Ouro-2.6B", ouro26t="ByteDance/Ouro-2.6B-Thinking",
+                dory2="nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16")
 
 
 # ======================================================================================================================
@@ -69,6 +72,7 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
     """Greedy cached decoding with T loops. probe: also read out after every loop. eps: leave the loop as soon as the KL
     between the readouts of two consecutive loops is below eps (skipped loops reuse the keys and values of the last one)."""
     ids, toks, rec, loops = list(ids), [], [], []
+    set_loops(ad, T)
     t0 = sync(ad)
     cache = new_cache(ad, len(ids) + max_new + 2)
     with torch.inference_mode():
@@ -107,9 +111,14 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
     return out
 
 
+def set_loops(ad, T):
+    if hasattr(ad, "set_loops"):  # Dory2.0 is told its number of loops
+        ad.set_loops(T)
+
+
 def fill_loops(ad, cache, loops, src):
     """After an early exit the skipped loops get the newest keys and values of the last loop that ran."""
-    if isinstance(cache, rx.SlotCache):
+    if hasattr(cache, "fill_loops"):
         return cache.fill_loops(loops, src)
     for t in loops:
         for j in range(ad.L):
@@ -118,7 +127,7 @@ def fill_loops(ad, cache, loops, src):
 
 
 def readout_cache(ad, cache):
-    return cache if isinstance(cache, rx.SlotCache) else None  # Ouro's readout is a linear head without attention
+    return None if isinstance(cache, ff.CatCache) else cache  # Ouro's readout is a linear head without attention
 
 
 # ======================================================================================================================
@@ -137,23 +146,23 @@ def _masked_sdpa(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, **kw):
 
 class WaveCache:
     """Keys and values per slot (prelude layer, loop x core layer, coda layer) and position. A call covers several
-    columns: row r is one token at position pos[r]; its slot is base + stride * depth[r]. Ouro has core layers only."""
+    columns: row r is one token of prompt b[r] at position pos[r] and loop depth[r]. Ouro has core layers only."""
 
-    def __init__(self, ad, T, max_len):
-        self.P, self.C, self.T, self.max_len = getattr(ad, "P", 0), ad.C if hasattr(ad, "C") else ad.L, T, max_len
+    def __init__(self, ad, T, max_len, B=1):
+        self.P, self.C, self.T, self.max_len, self.B = getattr(ad, "P", 0), ad.C if hasattr(ad, "C") else ad.L, T, max_len, B
         self.k, self.v = {}, {}
         self.pos = self.depth = None
 
-    def load(self, slot_cache, n):
+    def load(self, slot_cache, n, b=0):
         """Start from an ordinary prompt pass of n tokens."""
         for s, kk in slot_cache.k.items():
             vv = slot_cache.v[s]
             name, row = self._slot(s)
             for store, src in ((self.k, kk), (self.v, vv)):
+                rows = self.T if name[0] == "core" else 1
                 if name not in store:
-                    rows = self.T if name[0] == "core" else 1
-                    store[name] = torch.zeros(rows, src.shape[1], self.max_len, src.shape[3], dtype=src.dtype, device=src.device)
-                store[name][row, :, :n] = src[0, :, :n]
+                    store[name] = torch.zeros(rows * self.B, src.shape[1], self.max_len, src.shape[3], dtype=src.dtype, device=src.device)
+                store[name][b * rows + row, :, :n] = src[0, :, :n]
 
     def _slot(self, s):
         if s < 0:
@@ -165,16 +174,24 @@ class WaveCache:
     def update(self, k, v, idx, *a, **kw):
         name, _ = self._slot(int(idx))
         K, V, L = self.k[name], self.v[name], self.lmax
-        row = self.depth if name[0] == "core" else torch.zeros_like(self.pos)
+        row = self.b * self.T + self.depth if name[0] == "core" else self.b
         K[row, :, self.pos] = k[:, :, 0]
         V[row, :, self.pos] = v[:, :, 0]
         return K[row, :, :L], V[row, :, :L]
 
-    def rows(self, pos, depth):
+    def rows(self, pos, depth, b=None):
         global _MASK
-        self.pos, self.depth = pos, depth
+        self.pos, self.depth, self.b = pos, depth, torch.zeros_like(pos) if b is None else b
         self.lmax = int(pos.max()) + 1
         _MASK = (torch.arange(self.lmax, device=pos.device)[None] <= pos[:, None])[:, None, None, :]
+
+    def fill(self, sel, loops, src):
+        """Early exit of the rows `sel` of the last call: the skipped loops take the keys and values of loop `src`."""
+        b, pos = self.b[sel], self.pos[sel]
+        for name in self.k:
+            for X in (self.k[name], self.v[name]) if name[0] == "core" else ():
+                for t in loops:
+                    X[b * self.T + t, :, pos] = X[b * self.T + src, :, pos]
 
     def done(self):
         global _MASK
@@ -184,6 +201,8 @@ class WaveCache:
 def wave_ctx(ad, emb, pos):
     """Block context of several columns, one token each, at the given positions."""
     m = ad.model
+    if isinstance(ad, d2.Dory2Like):  # no positions; start None: the caller has set the rows of the cache
+        return rx.Ctx(emb=emb, extra={}, S=1, start=None)
     if isinstance(ad, ff.OuroLike):
         p = pos[:, None]
         return rx.Ctx(emb=emb, extra=dict(pe=m.model.rotary_emb(emb, p), pos=p, cp=pos), S=1, start=0)
@@ -199,6 +218,9 @@ def new_column(ad, cache, tok, p, seed):
         return dict(pos=p, tok=tok, depth=0, emb=x, h=x, guess=None)
     pos = torch.tensor([p], device=ad.device)
     cache.rows(pos, pos * 0)
+    if isinstance(ad, d2.Dory2Like):
+        x = ad.embed(ids, cache)
+        return dict(pos=p, tok=tok, depth=0, emb=x, h=x, guess=None)
     x = ad.model.transformer.wte(ids)
     if ad.emb_scale != 1:
         x = x * ad.emb_scale
@@ -210,20 +232,28 @@ def new_column(ad, cache, tok, p, seed):
 
 def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_cols=None, temp=0.0):
     """policy restart: a column starts as soon as its left neighbour has a guess, and restarts whenever that guess changes.
-    policy fixed-D: the guess is the top token after D loops and is only checked when the left neighbour has done T loops."""
+    policy fixed-D: the guess is the top token after D loops and is only checked when the left neighbour has done T loops.
+    policy draft: see wave_draft."""
+    if policy == "draft":
+        return wave_draft(ad, ids, seed, T, max_new, stop_fn, temp)
     D = int(policy.split("-")[1]) if policy.startswith("fixed") else None
     ids, toks = list(ids), []
     n0, dev = len(ids), ad.device
     max_len = n0 + max_new + T + 4
     stats = dict(ticks=0, col_loops=0, restarts=0, width=0)
+    own = getattr(ad, "own_cache", False)  # one cache class for the prompt and the wavefront
+    set_loops(ad, T)
     t0 = sync(ad)
     with torch.inference_mode():
-        sc = new_cache(ad, n0 + 2)  # prompt pass
+        sc = new_cache(ad, max_len if own else n0 + 2)  # prompt pass
         ctx = ad.encode(torch.tensor([ids], device=dev), sc, 0)
         h = ff.teacher_states(ad, ctx, ad.init_state(ctx, seed, 0), T, (), sc)[0]
         toks.append(int(pick(ad.readout(h, ctx, sc, True)[:, -1], temp, seed, [n0 - 1])))
-        cache = WaveCache(ad, T, max_len)
-        cache.load(sc, n0)
+        if own:
+            cache = sc
+        else:
+            cache = WaveCache(ad, T, max_len)
+            cache.load(sc, n0)
         del sc
         t_prompt = sync(ad)
         F.scaled_dot_product_attention = _masked_sdpa
@@ -273,13 +303,178 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
     return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
 
 
+def wave_draft(ad, ids, seed, T, max_new, stop_fn, temp=0.0):
+    """Wavefront for a model whose loops only aim at a readable state in the last one (Dory2.0). The first guess of a column
+    comes from the same model run with a budget of one loop, which has caches of its own and is one more row of the same
+    batched block call. The guess is checked when the column has done its T loops."""
+    ids, toks, n0, dev = list(ids), [], len(ids), ad.device
+    stats = dict(ticks=0, col_loops=0, restarts=0, width=0)
+    set_loops(ad, T)
+    t0 = sync(ad)
+    with torch.inference_mode():
+        cache = ad.new_cache(n0 + max_new + T + 4, draft=True)
+        ctx = ad.encode(torch.tensor([ids], device=dev), cache, 0)
+        h = ff.teacher_states(ad, ctx, ctx.emb, T, (), cache)[0]
+        toks.append(int(pick(ad.readout(h, ctx, cache, True)[:, -1], temp, seed, [n0 - 1])))
+        ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, cache), ctx, cache, True, depth=T)  # the prompt in the draft's caches
+        t_prompt = sync(ad)
+        cols, spawn, stop = [], (n0, toks[0]), is_stop(ad, toks, stop_fn)
+        while not stop and len(toks) < max_new:
+            fresh = spawn is not None
+            if fresh:
+                cols.append(new_column(ad, cache, spawn[1], spawn[0], seed))
+            rows = cols + cols[-1:] * fresh  # the newest column a second time, as the draft
+            pos = torch.tensor([c["pos"] for c in rows], device=dev)
+            depth = torch.tensor([c["depth"] for c in cols] + [T] * fresh, device=dev)
+            cache.rows(pos, depth)
+            h = ad.run_block(ad.teacher, torch.cat([c["h"] for c in rows]), wave_ctx(ad, torch.cat([c["emb"] for c in rows]), pos), 0, cache)
+            stats["ticks"] += 1
+            stats["col_loops"] += len(rows)
+            stats["width"] = max(stats["width"], len(rows))
+            for r, c in enumerate(cols):
+                c["h"], c["depth"] = h[r:r + 1], c["depth"] + 1
+            commit = cols[0]["depth"] == T
+            rd = [0] * commit + [len(cols)] * fresh
+            if rd:
+                sel = torch.tensor(rd, device=dev)
+                cache.rows(pos[sel], torch.tensor([0] * commit + [T] * fresh, device=dev))
+                top = pick(ad.readout(h[sel], wave_ctx(ad, None, None), cache)[:, -1], temp, seed, [rows[r]["pos"] for r in rd]).tolist()
+                if fresh:
+                    cols[-1]["guess"] = top[-1]
+                if commit:
+                    cols[0]["guess"] = top[0]
+                    if len(cols) > 1 and cols[1]["tok"] != top[0]:
+                        del cols[1:]
+                        stats["restarts"] += 1
+                spawn = (cols[-1]["pos"] + 1, cols[-1]["guess"])
+            else:
+                spawn = None
+            if commit:
+                toks.append(cols.pop(0)["guess"])
+                stop = is_stop(ad, toks, stop_fn)
+    t1 = sync(ad)
+    return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
+
+
+# ======================================================================================================================
+# Plain decoding of many prompts at once (accuracy only)
+# ======================================================================================================================
+
+def batch_size(ad, T, max_len, gb):
+    """Prompts whose caches fit into gb."""
+    c = ad.model.cfg if isinstance(ad, d2.Dory2Like) else ad.model.config
+    if isinstance(ad, d2.Dory2Like):
+        n = [sum(k == kind for k in ad.model.kinds[a:b]) for kind in ("full_attention", "linear_attention")
+             for a, b in ((0, ad.model.nI), (ad.model.nI, ad.model.nI + ad.model.nR), (ad.model.nI + ad.model.nR, None))]
+        kv = (n[0] + n[1] * T + n[2]) * 2 * c["num_key_value_heads"] * c["head_dim"] * 4 * max_len
+        one = kv + (n[3] + n[4] * T + n[5]) * 2 * ad.model.HV * ad.model.V * ad.model.Kd * 4
+    else:
+        one = ad.L * T * 2 * c.num_key_value_heads * (ad.d // c.num_attention_heads) * 4 * max_len
+    return max(1, min(48, int(gb * 1e9 / one)))
+
+
+def batch_gen(ad, prompts, T, max_new, gb, eps=None):
+    """Greedy decoding with T loops (or the adaptive exit of `gen`); a finished prompt gives its place to the next one."""
+    set_loops(ad, T)
+    dev, max_len = ad.device, max(map(len, prompts)) + max_new + 2
+    B, own = min(len(prompts), batch_size(ad, T, max_len, gb)), getattr(ad, "own_cache", False)
+    out, todo, live, steps, t0 = [None] * len(prompts), list(range(len(prompts)))[::-1], {}, 0, time.time()
+    with torch.inference_mode():
+        cache = ad.new_cache(max_len, B, 2) if own else WaveCache(ad, T, max_len, B)
+
+        def push(b, tok):
+            g = live[b]
+            g["tokens"].append(tok)
+            if tok in ad.stop_ids or len(g["tokens"]) >= max_new:
+                out[g["i"]] = live.pop(b)
+
+        def start(b):
+            i = todo.pop()
+            ids = torch.tensor([prompts[i]], device=dev)
+            n = ids.shape[1]
+            sc = cache if own else ad.new_cache(n + 2)
+            ctx = ad.encode(ids, sc, 0, b) if own else ad.encode(ids, sc, 0)
+            h = ff.teacher_states(ad, ctx, ad.init_state(ctx, 0, 0), T, (), sc)[0]
+            tok = int(ad.readout(h, ctx, sc, True)[0, -1].argmax())
+            if not own:
+                cache.load(sc, n, b)
+            live[b] = dict(i=i, tokens=[], loops=[T], n=n)
+            push(b, tok)
+
+        F.scaled_dot_product_attention = _masked_sdpa
+        try:
+            while todo or live:
+                for b in range(B):
+                    while b not in live and todo:
+                        cache.done()
+                        start(b)
+                if not live:
+                    break
+                bs = sorted(live)
+                b = torch.tensor(bs, device=dev)
+                pos = torch.tensor([live[x]["n"] + len(live[x]["tokens"]) - 1 for x in bs], device=dev)
+                tok = torch.tensor([[live[x]["tokens"][-1]] for x in bs], device=dev)
+                zero = torch.zeros_like(pos)
+                cache.rows(pos, zero, b)
+                emb = ad.embed(tok, cache) if own else ad.model.model.embed_tokens(tok)
+                if eps is None:
+                    h, ctx = emb, wave_ctx(ad, emb, pos)
+                    for t in range(T):
+                        cache.rows(pos, zero + t, b)
+                        h = ad.run_block(ad.teacher, h, ctx, 0, cache)
+                    cache.rows(pos, zero, b)
+                    nxt, n = ad.readout(h, ctx, cache)[:, -1].argmax(-1), [T] * len(bs)
+                else:
+                    act, h, prev, nxt, n = torch.arange(len(bs), device=dev), emb, None, zero.clone(), zero + T
+                    for t in range(T):
+                        ctx = wave_ctx(ad, emb[act], pos[act])
+                        cache.rows(pos[act], zero[act] + t, b[act])
+                        h = ad.run_block(ad.teacher, h, ctx, 0, cache)
+                        cache.rows(pos[act], zero[act], b[act])
+                        lp = torch.log_softmax(ad.readout(h, ctx, cache)[:, -1], -1)
+                        nxt[act] = lp.argmax(-1)
+                        if t == 0 or t == T - 1:
+                            prev = lp
+                            continue
+                        leave = (lp.exp() * (lp - prev)).sum(-1) < eps
+                        if leave.any():
+                            cache.fill(leave.nonzero()[:, 0], range(t + 1, T), t)
+                            n[act[leave]] = t + 1
+                        act, h, prev = act[~leave], h[~leave], lp[~leave]
+                        if not len(act):
+                            break
+                    n = n.tolist()
+                for x, k, y in zip(bs, n, nxt.tolist()):
+                    live[x]["loops"].append(k)
+                    push(x, y)
+                steps += 1
+                if steps % 500 == 0:
+                    log(f"batch T={T} eps={eps} B={B}: step {steps}, {1e3 * (time.time() - t0) / steps:.0f} ms/step, {len(todo)} waiting")
+        finally:
+            cache.done()
+            F.scaled_dot_product_attention = _sdpa
+    for g in out:
+        g["text"] = ad.decode([t for t in g["tokens"] if t not in ad.stop_ids])
+    return out
+
+
 # ======================================================================================================================
 # Experiments
 # ======================================================================================================================
 
 def load(args):
-    ad = ff.get_adapter(args)
+    if args.model == "dory2":
+        ad = d2.Dory2Like(args.model)
+        ad.load(args)
+        log(f"loaded dory2: T={ad.T} d={ad.d}", torch.cuda.get_device_name(0))
+    else:
+        ad = ff.get_adapter(args)
+    if args.model == "ouro26t":
+        ad.chat = ad.think = True
+        ad.stop_ids = {ad.tok.convert_tokens_to_ids(t) for t in ("<|im_end|>", "<|endoftext|>")}
     if args.dtype == "bf16":  # weights only: rotary tables stay in single precision
+        if hasattr(ad, "to_bf16"):
+            ad.to_bf16()
         for q in ad.model.parameters():
             q.data = q.data.to(torch.bfloat16)
         ad.dtype = torch.bfloat16
@@ -299,17 +494,23 @@ def setup(args, exp):
     stop = bm.stop_rule(ad, exs[0].get("kind", "num"), proto) if exs else None
     log(f"{exp}[{bench}/{proto}] {len(exs)} prompts")
 
-    def items():
+    def items(mark=True):
         for j, ex in enumerate(exs):
             if ex["id"] not in st.done_ids:
                 yield ex, bm.prompt_ids(ad, ex, proto, not args.zero_shot), rx.example_seed(ex["id"])
+                if not mark:
+                    continue
                 st.example_done(ex["id"], flush_every=1)
                 log(f"{exp}[{bench}/{proto}] {j + 1}/{len(exs)}")
-        st.finish({})
+        if mark:
+            st.finish({})
 
     def row(ex, g, **kw):
         text = g["text"] if ad.chat else g["text"].split("Question:")[0]
-        key, ok = fa.score2(ex, text, proto)
+        if getattr(ad, "think", False):  # only what follows the reasoning counts; "" if the reasoning did not end
+            text = g["text"] = bm.final_answer(ad, g["tokens"])
+            kw["finished"] = int(g["tokens"][-1] in ad.stop_ids)
+        key, ok = fa.score2(ex, bm.plain(text) if getattr(ad, "think", False) else text, proto)
         return dict(example_id=ex["id"], bench=bench, protocol=proto, pred=key, correct=ok, n_tokens=len(g["tokens"]),
                     time_s=g["time_s"], tokens=" ".join(map(str, g["tokens"])), text=g["text"], **kw)
 
@@ -337,6 +538,22 @@ def exp_closed(args):
         for eps in args.eps:
             g = gen(ad, ids, seed, ad.T, args.max_new, stop, eps=eps)
             st.add("runs", row(ex, g, kind="exit", T=ad.T, eps=eps, mean_loops=float(np.mean(g["loops"][1:] or [ad.T]))))
+
+
+def exp_batch(args):
+    ad, st, items, row, stop = setup(args, "closed")
+    batch = list(items(mark=False))
+    if not batch:
+        return
+    runs = [("fixed", T, 0.0) for T in args.loops] + [("exit", ad.T, e) for e in args.eps]
+    for kind, T, eps in runs:
+        for (ex, ids, _), g in zip(batch, batch_gen(ad, [b[1] for b in batch], T, args.max_new, args.cache_gb, eps or None)):
+            g["time_s"] = 0.0
+            st.add("runs", row(ex, g, kind=kind, T=T, eps=eps, mean_loops=float(np.mean(g["loops"][1:] or [T])), wave=0, ticks=0,
+                               col_loops=0, restarts=0, n_prompt=len(ids)))
+    for ex, _, _ in batch:
+        st.example_done(ex["id"], flush_every=10**6)
+    st.finish({})
 
 
 def exp_wf(args):
@@ -371,8 +588,9 @@ def exp_wf(args):
 def exp_width(args):
     """Time of one block call, one readout and one new column against the number of columns advanced together."""
     ad = load(args)
-    st, L, dev, cfg = fh.stage_dir(args, "width"), 600, ad.device, ad.model.config
-    nh, hd = cfg.num_key_value_heads, getattr(cfg, "head_dim", None) or ad.d // cfg.num_attention_heads
+    st, L, dev, own = fh.stage_dir(args, "width"), 600, ad.device, getattr(ad, "own_cache", False)
+    cfg = None if own else ad.model.config
+    nh, hd = (0, 0) if own else (cfg.num_key_value_heads, getattr(cfg, "head_dim", None) or ad.d // cfg.num_attention_heads)
 
     def med(f, n=40):
         ts = []
@@ -383,8 +601,8 @@ def exp_width(args):
         return float(np.median(ts))
 
     with torch.inference_mode():
-        c = WaveCache(ad, ad.T, L)
-        for nm in [("core", i) for i in range(c.C)] + [("pre", i) for i in range(c.P)] + [("coda", i) for i in range(8)]:
+        c = ad.new_cache(L, ring=40) if own else WaveCache(ad, ad.T, L)
+        for nm in [] if own else [("core", i) for i in range(c.C)] + [("pre", i) for i in range(c.P)] + [("coda", i) for i in range(8)]:
             size = (ad.T if nm[0] == "core" else 1, nh, L, hd)
             c.k[nm], c.v[nm] = (torch.randn(size, device=dev, dtype=ad.dtype) for _ in range(2))
         F.scaled_dot_product_attention = _masked_sdpa
@@ -421,8 +639,9 @@ if __name__ == "__main__":
     ap.add_argument("--wave-every", type=int, default=2, help="closed: loops between two readouts of the wavefront")
     ap.add_argument("--block", type=int, default=None, help="only prompts [block, block + 1) * block size, instead of a shard")
     ap.add_argument("--block-size", type=int, default=32)
+    ap.add_argument("--cache-gb", type=float, default=24, help="batch: memory for the caches")
     ap.add_argument("--temps", type=float, nargs="*", default=[0.0], help="wf: sampling temperatures (0: greedy)")
     ap.add_argument("--dtype", default="fp32", choices=["fp32", "bf16"])
     ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
-    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, wf=exp_wf, width=exp_width), parser=ap)
+    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, batch=exp_batch, wf=exp_wf, width=exp_width), parser=ap)

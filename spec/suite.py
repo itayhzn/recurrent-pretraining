@@ -17,10 +17,12 @@ import pandas as pd
 ROOT, DATA = Path(sys.argv[1]), Path(sys.argv[2])
 PARTS = sys.argv[3:] or ["acc", "time", "fair", "settle", "width"]
 RNG = np.random.default_rng(0)
-NAMES = dict(hug="Huginn", rll="Llama", o14="Ouro-1.4B", o26="Ouro-2.6B")
-FULL = dict(hug=32, rll=32, o14=4, o26=4)
+NAMES = dict(hug="Huginn", rll="Llama", o14="Ouro-1.4B", o26="Ouro-2.6B", o26t="Ouro-Think", dor="Dory2.0")
+FULL = dict(hug=32, rll=32, o14=4, o26=4, o26t=4, dor=4)
+CAP = dict(o26t=2048, dor=2048)  # tokens per answer, 512 for the others
 BENCH = ["gsm8k", "svamp", "bbh", "mmlu", "ifeval"]
-BEST = dict(hug=("restart", 2), rll=("restart", 2), o14=("restart", 1), o26=("restart", 1))
+BEST = dict(hug=("restart", 2), rll=("restart", 2), o14=("restart", 1), o26=("restart", 1), o26t=("restart", 1), dor=("draft", 1))
+COST = dict(dor=lambda k: 28 + 24 * k)  # layers per token at k loops; Dory2.0 has 28 layers outside its loops
 MARGIN = 0.02  # accuracy loss that still counts as "keeps accuracy"
 
 
@@ -90,7 +92,7 @@ def acc_tables(show=True):
                 diff = (p[c] - p[full]) if c != full else p[c] * 0
                 g = d[d.cfg == c]
                 m, lo, hi = ci(diff) if len(p) else (np.nan,) * 3
-                rows.append((c, len(p), 100 * p[c].mean(), 100 * m, 100 * lo, 100 * hi, g.mean_loops.mean(), g.n_tokens.mean(), (g.n_tokens >= 512).mean()))
+                rows.append((c, len(p), 100 * p[c].mean(), 100 * m, 100 * lo, 100 * hi, g.mean_loops.mean(), g.n_tokens.mean(), (g.n_tokens >= CAP.get(tag, 512)).mean()))
             ACC[tag, bench] = {r[0]: r for r in rows}
             if show:
                 print(f"\n{NAMES[tag]} {bench}: full depth {full} loops, accuracy {ACC[tag, bench][full][2]:.1f} on {ACC[tag, bench][full][1]} prompts")
@@ -159,7 +161,8 @@ def fair():
                 pl, g = (y.drop_duplicates("example_id").set_index("example_id") for y in (x[x.policy == "plain"], x[(x.policy == p) & (x.every == e)]))
                 ix = g.index.intersection(pl.index)
                 s = ratio(pl.time_s[ix], pl.n_tokens[ix], g.time_s[ix], g.n_tokens[ix])
-                line += f" | wavefront at K={full}: {s[0]:.2f}x vs plain K={full}, about {s[0] * strict / full:.2f}x vs plain K={strict}, {s[0] * loose / full:.2f}x vs plain K={loose} (plain time taken as proportional to K)"
+                f = lambda k: COST.get(tag, lambda n: n)(k) / COST.get(tag, lambda n: n)(full)  # noqa: E731,B023
+                line += f" | wavefront at K={full}: {s[0]:.2f}x vs plain K={full}, about {s[0] * f(strict):.2f}x vs plain K={strict}, {s[0] * f(loose):.2f}x vs plain K={loose} (plain time taken as proportional to the layers run)"
             print(line)
 
 

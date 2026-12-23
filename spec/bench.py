@@ -36,8 +36,35 @@ TAIL = {"mc": "\nThink step by step, then finish with 'The answer is X.', where 
         "short": "\nThink step by step, then finish with 'The answer is X.'"}
 
 
+TAIL_NUM = "\nFinish with 'The answer is N.', where N is the final number."
+
+
+def final_answer(ad, toks):
+    """Text after the reasoning of a thinking model, empty if the reasoning never ended."""
+    end = ad.tok.convert_tokens_to_ids("</think>")
+    if end not in toks:
+        return ""
+    return ad.decode([t for t in toks[len(toks) - toks[::-1].index(end):] if t not in ad.stop_ids]).strip()
+
+
+def plain(text):
+    """Without the markup that chat models put around answers."""
+    for _ in range(3):  # nested: \\boxed{\\text{B}}
+        text = re.sub(r"\\(?:boxed|text|textbf|mathrm)\s*\{([^{}]*)\}", r"\1", text)
+    return re.sub(r"\\[()\[\]]|\*\*|\$", "", text)
+
+
 def prompt_ids(ad, ex, proto, shots=True):
     kind = ex.get("kind", "num")
+    if getattr(ad, "think", False):  # thinking models: their own chat format, no worked examples
+        q = ex["question"].strip()
+        if kind == "mc":
+            q += "\n" + "\n".join(f"{c}. {t}" for c, t in zip("ABCD", ex["choices"]))
+        if proto == "cot":
+            q += {"num": TAIL_NUM, "mc": TAIL["mc"], "short": TAIL["short"]}[kind].replace("Think step by step, then finish", "Finish")
+        msgs = [{"role": "system", "content": fa.SYS2}, {"role": "user", "content": q}]
+        return ad.tok.encode(ad.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=True),
+                             add_special_tokens=False)
     if proto != "cot" or kind not in SHOTS or not shots:
         return ff.prompt_ids(ad, ex, proto)
     q = ex["question"].strip()
