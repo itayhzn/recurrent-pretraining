@@ -48,11 +48,24 @@ def sync(ad):
     return time.perf_counter()
 
 
+def pick(logits, temp, seed, positions):
+    """Next token per row [rows, vocab]. temp 0: greedy. Otherwise a sample at this temperature (Gumbel-max) whose noise depends
+    only on (seed, position), so that every decoder that gets the logits right draws the same token."""
+    if temp <= 0:
+        return logits.argmax(-1)
+    g = torch.Generator(device=logits.device)
+    noise = []
+    for p in positions:
+        g.manual_seed((int(seed) * 1_000_003 + int(p)) % (2 ** 62))
+        noise.append(-torch.log(torch.empty_like(logits[0]).exponential_(generator=g)))
+    return (logits / temp + torch.stack(noise)).argmax(-1)
+
+
 def is_stop(ad, tokens, stop_fn):
     return tokens[-1] in ad.stop_ids or (stop_fn is not None and stop_fn(ad.decode(tokens)))
 
 
-def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None):
+def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
     """Greedy cached decoding with T loops. probe: also read out after every loop. eps: leave the loop as soon as the KL
     between the readouts of two consecutive loops is below eps (skipped loops reuse the keys and values of the last one)."""
     ids, toks, rec, loops = list(ids), [], [], []
@@ -75,13 +88,13 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None):
                 cache.fill_loops(range(n, T), n - 1)
             lp = lps[-1] if lps else torch.log_softmax(ad.readout(h, ctx, readout_cache(ad, cache), True)[0, -1], -1)
             cache.advance()
-            nxt = int(lp.argmax())
+            nxt = int(pick(lp[None], temp, seed, [len(ids) - 1]))
             if probe:
                 L = torch.stack(lps)
                 P = L.exp()
                 kl_final = (P[-1] * (L[-1] - L)).sum(-1)
                 kl_step = torch.cat([torch.full((1,), float("nan"), device=L.device), (P[1:] * (L[1:] - L[:-1])).sum(-1)])
-                rec.append(torch.stack([L.argmax(-1).double(), P.max(-1).values.double(), P[:, nxt].double(),
+                rec.append(torch.stack([pick(L, temp, seed, [len(ids) - 1] * T).double(), P.max(-1).values.double(), P[:, nxt].double(),
                                         kl_final.double(), kl_step.double()]).cpu().numpy())
             toks.append(nxt)
             ids.append(nxt)
@@ -185,7 +198,7 @@ def new_column(ad, cache, tok, p, seed):
     return dict(pos=p, tok=tok, depth=0, emb=x, h=ad.init_state(rx.Ctx(emb=x, extra={}, S=1, start=p), seed, p), guess=None)
 
 
-def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_cols=None):
+def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_cols=None, temp=0.0):
     """policy restart: a column starts as soon as its left neighbour has a guess, and restarts whenever that guess changes.
     policy fixed-D: the guess is the top token after D loops and is only checked when the left neighbour has done T loops."""
     D = int(policy.split("-")[1]) if policy.startswith("fixed") else None
@@ -198,7 +211,7 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
         sc = new_cache(ad, n0 + 2)  # prompt pass
         ctx = ad.encode(torch.tensor([ids], device=dev), sc, 0)
         h = ff.teacher_states(ad, ctx, ad.init_state(ctx, seed, 0), T, (), sc)[0]
-        toks.append(int(ad.readout(h, ctx, sc, True)[0, -1].argmax()))
+        toks.append(int(pick(ad.readout(h, ctx, sc, True)[:, -1], temp, seed, [n0 - 1])))
         cache = WaveCache(ad, T, max_len)
         cache.load(sc, n0)
         del sc
@@ -229,7 +242,8 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
                 if rd:
                     rows = torch.tensor(rd, device=dev)
                     cache.rows(pos[rows], rows * 0)
-                    top = ad.readout(h[rows], wave_ctx(ad, emb[rows], pos[rows]), cache)[:, -1].argmax(-1).tolist()
+                    lg = ad.readout(h[rows], wave_ctx(ad, emb[rows], pos[rows]), cache)[:, -1]
+                    top = pick(lg, temp, seed, [cols[r]["pos"] for r in rd]).tolist()
                     for r, g in zip(rd, top):
                         if r >= len(cols):
                             break  # this column was dropped by a changed guess to its left
@@ -256,8 +270,11 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
 def setup(args, exp):
     ad = ff.get_adapter(args)
     proto, bench = args.protocol, args.bench
+    if args.block is not None:
+        args.shard = (args.block, args.block_size)
     st = fh.stage_dir(args, f"{exp}_{bench}_{proto}")
-    exs = fh.shard(fa.test_set(args, bench, args.n), args)
+    exs = bm.test_set(args, bench, args.n)
+    exs = exs[args.block * args.block_size:][: args.block_size] if args.block is not None else fh.shard(exs, args)
     stop = bm.stop_rule(ad, exs[0].get("kind", "num"), proto) if exs else None
     log(f"{exp}[{bench}/{proto}] {len(exs)} prompts")
 
@@ -293,7 +310,7 @@ def exp_closed(args):
     for ex, ids, seed in items():
         for T in args.loops:  # the wavefront gives the same text as plain decoding, in less time
             wave = args.wave_min <= T
-            g = wave_gen(ad, ids, seed, T, args.max_new, stop, "restart", 2) if wave else gen(ad, ids, seed, T, args.max_new, stop)
+            g = wave_gen(ad, ids, seed, T, args.max_new, stop, "restart", args.wave_every) if wave else gen(ad, ids, seed, T, args.max_new, stop)
             st.add("runs", row(ex, g, kind="fixed", T=T, eps=0.0, mean_loops=float(T), wave=int(wave), ticks=g.get("ticks", 0),
                                col_loops=g.get("col_loops", 0), restarts=g.get("restarts", 0)))
         for eps in args.eps:
@@ -305,19 +322,23 @@ def exp_wf(args):
     ad, st, items, row, stop = setup(args, "wf")
     for ex, ids, seed in items():
         for T in args.loops or [ad.T]:
-            ref = gen(ad, ids, seed, T, args.max_new, stop, probe=True)  # settling loops of exactly this text
-            top = ref["rec"][:, 0]
-            settle = [T - int(np.argmax((r != r[-1])[::-1])) + 1 if (r != r[-1]).any() else 1 for r in top]
-            plain = gen(ad, ids, seed, T, args.max_new, stop)
-            st.add("runs", row(ex, plain, policy="plain", T=T, every=1, same=int(plain["tokens"] == ref["tokens"])))
-            for pol in args.policies:
-                name, _, ev = pol.partition("@")
-                g = wave_gen(ad, ids, seed, T, args.max_new, stop, name, int(ev or 1))
-                lcp = next((i for i, (a, b) in enumerate(zip(g["tokens"], ref["tokens"])) if a != b),
-                           min(len(g["tokens"]), len(ref["tokens"])))
-                st.add("runs", row(ex, g, policy=name, T=T, every=int(ev or 1), same=int(g["tokens"] == ref["tokens"]), lcp=lcp,
-                                   ticks=g["ticks"], col_loops=g["col_loops"], restarts=g["restarts"], width=g["width"],
-                                   decode_s=g["decode_s"], settle_sum=int(np.sum(settle[1:-1])) + T))
+            for temp in args.temps:
+                kw = dict(temp=temp)
+                ref = gen(ad, ids, seed, T, args.max_new, stop, probe=True, **kw)  # settling loops of exactly this text
+                np.savez_compressed(st.dir / f"{ex['id'].replace('/', '_')}_T{T}_t{temp}.npz", rec=ref["rec"].astype(np.float32))
+                top = ref["rec"][:, 0]
+                settle = [T - int(np.argmax((r != r[-1])[::-1])) + 1 if (r != r[-1]).any() else 1 for r in top]
+                plain = gen(ad, ids, seed, T, args.max_new, stop, **kw)
+                meta = dict(T=T, temp=temp, n_prompt=len(ids))
+                st.add("runs", row(ex, plain, policy="plain", every=1, same=int(plain["tokens"] == ref["tokens"]), **meta))
+                for pol in args.policies:
+                    name, _, ev = pol.partition("@")
+                    g = wave_gen(ad, ids, seed, T, args.max_new, stop, name, int(ev or 1), **kw)
+                    lcp = next((i for i, (a, b) in enumerate(zip(g["tokens"], ref["tokens"])) if a != b),
+                               min(len(g["tokens"]), len(ref["tokens"])))
+                    st.add("runs", row(ex, g, policy=name, every=int(ev or 1), same=int(g["tokens"] == ref["tokens"]), lcp=lcp,
+                                       ticks=g["ticks"], col_loops=g["col_loops"], restarts=g["restarts"], width=g["width"],
+                                       decode_s=g["decode_s"], settle_sum=int(np.sum(settle[1:-1])) + T, **meta))
 
 
 if __name__ == "__main__":
@@ -325,6 +346,10 @@ if __name__ == "__main__":
     ap.add_argument("--loops", type=int, nargs="*", default=[], help="total loop counts (default: the model's own)")
     ap.add_argument("--eps", type=float, nargs="*", default=[], help="closed: thresholds of the adaptive exit")
     ap.add_argument("--wave-min", type=int, default=10**6, help="closed: use the wavefront decoder from this many loops on")
+    ap.add_argument("--wave-every", type=int, default=2, help="closed: loops between two readouts of the wavefront")
+    ap.add_argument("--block", type=int, default=None, help="only prompts [block, block + 1) * block size, instead of a shard")
+    ap.add_argument("--block-size", type=int, default=32)
+    ap.add_argument("--temps", type=float, nargs="*", default=[0.0], help="wf: sampling temperatures (0: greedy)")
     ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
     fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, wf=exp_wf), parser=ap)

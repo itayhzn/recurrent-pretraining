@@ -174,3 +174,11 @@ def ifeval(ex, text):
     """One 0/1 per instruction of the prompt. An empty response follows nothing."""
     m = ex["meta"]
     return [int(bool(text.strip()) and bool(follows(n, k, text, ex["question"]))) for n, k in zip(m["instruction_id_list"], m["kwargs"])]
+
+
+def test_set(args, bench, n):
+    """The first n test prompts in the hashed order. Nothing is trained here, so the whole GSM8K and SVAMP files are test data."""
+    if bench in fa.NUMERIC:
+        exs = fa.load2(args.data, bench)
+        return fa.rx.ordered_sample(exs, min(n, len(exs)))
+    return fa.test_set(args, bench, n)
