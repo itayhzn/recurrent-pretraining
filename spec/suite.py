@@ -17,12 +17,12 @@ import pandas as pd
 ROOT, DATA = Path(sys.argv[1]), Path(sys.argv[2])
 PARTS = sys.argv[3:] or ["acc", "time", "fair", "settle", "width"]
 RNG = np.random.default_rng(0)
-NAMES = dict(hug="Huginn", rll="Llama", o14="Ouro-1.4B", o26="Ouro-2.6B", o26t="Ouro-Think", dor="Dory2.0")
-FULL = dict(hug=32, rll=32, o14=4, o26=4, o26t=4, dor=4)
-CAP = dict(o26t=2048, dor=2048)  # tokens per answer, 512 for the others
+NAMES = dict(hug="Huginn", rll="Llama", o14="Ouro-1.4B", o26="Ouro-2.6B", o26t="Ouro-Think", dor="Dory2.0", dorL="Dory2.0-8k")
+FULL = dict(hug=32, rll=32, o14=4, o26=4, o26t=4, dor=4, dorL=4)
+CAP = dict(o26t=2048, dor=2048, dorL=8192)  # tokens per answer, 512 for the others
 BENCH = ["gsm8k", "svamp", "bbh", "mmlu", "ifeval"]
-BEST = dict(hug=("restart", 2), rll=("restart", 2), o14=("restart", 1), o26=("restart", 1), o26t=("restart", 1), dor=("draft", 1))
-COST = dict(dor=lambda k: 28 + 24 * k)  # layers per token at k loops; Dory2.0 has 28 layers outside its loops
+BEST = dict(hug=("restart", 2), rll=("restart", 2), o14=("restart", 1), o26=("restart", 1), o26t=("restart", 1), dor=("draft", 1), dorL=("draft", 1))
+COST = dict.fromkeys(("dor", "dorL"), lambda k: 28 + 24 * k)  # layers per token at k loops; Dory2.0 has 28 layers outside its loops
 MARGIN = 0.02  # accuracy loss that still counts as "keeps accuracy"
 
 
@@ -148,7 +148,7 @@ def fair():
     for tag in NAMES:
         full = FULL[tag]
         for bench in BENCH:
-            a, d = ACC.get((tag, bench)), runs("wf", bench, tag)
+            a, d = ACC.get((tag, bench)), runs("wf", bench, "dor" if tag == "dorL" else tag)
             if a is None:
                 continue
             ks = sorted((int(c) for c in a if not c.startswith("exit") and int(c) <= full))

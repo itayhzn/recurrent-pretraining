@@ -612,6 +612,36 @@ def exp_batch(args):
     st.finish({})
 
 
+def exp_extend(args):
+    """Continues the unfinished answers of an earlier `batch` run (tag --extend-from) up to --max-new tokens; the others are copied.
+    Greedy decoding goes on from the saved tokens as if it had never stopped."""
+    import pandas as pd
+
+    ad, st, items, row, _ = setup(args, "closed")
+    batch = {ex["id"]: (ex, ids) for ex, ids, _ in items(mark=False)}
+    if not batch:
+        return
+    src = st.dir.parent.parent / st.dir.parent.name.replace(f"_{args.tag}", f"_{args.extend_from}") / st.dir.name
+    while not (src / "DONE").exists():
+        log(f"waiting for {src}")
+        time.sleep(300)
+    old = pd.concat([pd.read_parquet(f) for f in sorted(src.glob("runs-part*.parquet"))]).drop_duplicates(["example_id", "kind", "T", "eps"], keep="last")
+    for T, d in old[(old.kind == "fixed") & old.example_id.isin(list(batch))].groupby("T"):
+        toks = {i: list(map(int, t.split())) for i, t in zip(d.example_id, d.tokens)}
+        go = [i for i, t in toks.items() if t[-1] not in ad.stop_ids and len(t) < args.max_new]
+        log(f"T={T}: {len(go)} of {len(toks)} answers go on")
+        if go:
+            more = args.max_new - min(len(toks[i]) for i in go)
+            for i, g in zip(go, batch_gen(ad, [batch[i][1] + toks[i] for i in go], int(T), more, args.cache_gb)):
+                toks[i] = toks[i] + g["tokens"]
+        for i, t in toks.items():
+            st.add("runs", row(batch[i][0], dict(tokens=t, text="", time_s=0.0), kind="fixed", T=int(T), eps=0.0, mean_loops=float(T), wave=0,
+                               ticks=0, col_loops=0, restarts=0, n_prompt=len(batch[i][1])))
+    for i in batch:
+        st.example_done(i, flush_every=10**6)
+    st.finish({})
+
+
 def exp_wf(args):
     ad, st, items, row, stop = setup(args, "wf")
     warm = False
@@ -697,8 +727,9 @@ if __name__ == "__main__":
     ap.add_argument("--block", type=int, default=None, help="only prompts [block, block + 1) * block size, instead of a shard")
     ap.add_argument("--block-size", type=int, default=32)
     ap.add_argument("--cache-gb", type=float, default=24, help="batch: memory for the caches")
+    ap.add_argument("--extend-from", default=None, help="extend: tag of the run whose unfinished answers are continued")
     ap.add_argument("--temps", type=float, nargs="*", default=[0.0], help="wf: sampling temperatures (0: greedy)")
     ap.add_argument("--dtype", default="fp32", choices=["fp32", "bf16"])
     ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
-    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, batch=exp_batch, wf=exp_wf, width=exp_width), parser=ap)
+    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, batch=exp_batch, extend=exp_extend, wf=exp_wf, width=exp_width), parser=ap)
