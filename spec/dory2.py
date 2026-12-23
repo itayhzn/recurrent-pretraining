@@ -169,6 +169,24 @@ def delta_chunk(H0, v, k, beta, g, q, r, size=128):
     return torch.cat(outs), H0
 
 
+def delta_few(H0, v, k, beta, g, r):
+    """The updates of a few consecutive tokens from the state H0, solved together as in delta_chunk, with the state after every
+    token: [S, HV, V, Kd]."""
+    n, M = v.shape[:2]
+    kr = k.flatten(0, 1).transpose(0, 1)  # [H, nM, Kd]
+    KK, kr = (kr @ kr.transpose(1, 2)).repeat_interleave(r, 0), kr.repeat_interleave(r, 0)
+    c = g.cumsum(0).t()
+    cs = c.repeat_interleave(M, 1)
+    B = beta.flatten(0, 1).t()[..., None]
+    A = torch.tril(B * torch.exp((cs[:, :, None] - cs[:, None, :]).clamp(max=0)) * KK, -1)
+    rhs = B * (v.flatten(0, 1).transpose(0, 1) - torch.exp(cs)[..., None] * (kr @ H0.transpose(1, 2)))
+    U = torch.linalg.solve_triangular(A, rhs, upper=False, unitriangular=True)  # [HV, nM, V]
+    past = torch.arange(n * M, device=v.device)[None] < (torch.arange(n, device=v.device)[:, None] + 1) * M
+    w = torch.exp((c[:, :, None] - cs[:, None, :]).clamp(max=0)) * past  # [HV, n, nM]
+    new = (w[:, :, None] * U.transpose(1, 2)[:, None]) @ kr[:, None]  # [HV, n, V, Kd]
+    return (torch.exp(c)[..., None, None] * H0[:, None] + new).transpose(0, 1)
+
+
 class DoryCache:
     """Keys and values for all positions; recurrent states and convolution inputs only for the newest `ring` positions.
     Rows of a call: prompt b[r], loop depth[r], position pos[r]. A prompt pass is one row with all its tokens.
@@ -181,20 +199,27 @@ class DoryCache:
         self.P = 0
         p = m.P["norm_f.weight"]
         self.dev, self.dt = p.device, p.dtype
-        self.chunk = None
+        self.chunk = self.few = None
 
     def new(self, i, shape, dtype):
         R = 1 if i < self.m.nI else self.R if i < self.m.nI + self.m.nR else self.O
         return torch.zeros((R * self.B, *shape), dtype=dtype, device=self.dev)
 
     def rows(self, pos, depth, b=None):
-        self.chunk, self.pos, self.depth = None, pos, depth
+        self.chunk, self.few, self.pos, self.depth = None, None, pos, depth
         self.b = torch.zeros_like(pos) if b is None else b
         self.lmax = int(pos.max()) + 1
         self.mask = (torch.arange(self.lmax, device=pos.device)[None] <= pos[:, None])[:, None, None, :]
 
     def prompt(self, n, depth, b=0):
-        self.chunk, self.depth, self.b = n, depth, b
+        self.chunk, self.few, self.depth, self.b = n, None, depth, b
+
+    def tokens(self, start, n, depth, b=0):
+        """One row with n consecutive tokens that continue the cache at position start (n small: the states of all of them stay
+        in the ring, so that decoding can go on from any of them)."""
+        self.chunk, self.few, self.depth, self.b = None, (start, n), depth, b
+        self.pos = torch.arange(start, start + n, device=self.dev)
+        self.mask = torch.arange(start + n, device=self.dev)[None] <= self.pos[:, None]
 
     def begin(self, S):
         pass
@@ -219,6 +244,10 @@ class DoryCache:
         if self.chunk:
             K[s, :, : self.chunk], V[s, :, : self.chunk] = k[0], v[0]
             return k, v, None
+        if self.few:
+            a, n = self.few
+            K[s, :, a: a + n], V[s, :, a: a + n] = k[0], v[0]
+            return K[s: s + 1, :, : a + n], V[s: s + 1, :, : a + n], self.mask
         K[s, :, self.pos], V[s, :, self.pos] = k[:, :, 0], v[:, :, 0]
         return K[s, :, : self.lmax], V[s, :, : self.lmax], self.mask
 
@@ -233,6 +262,10 @@ class DoryCache:
                 st[s, p % W] = c[0, p]
             x = F.pad(c, (0, 0, n - 1, 0))
             return sum(x[:, j: j + self.chunk] * w[j] for j in range(n))
+        if self.few:
+            x = torch.cat([st[s, (self.pos[0] - torch.arange(n - 1, 0, -1, device=self.dev)) % W][None], c], 1)
+            st[s, self.pos % W] = c[0]
+            return sum(x[:, j: j + self.few[1]] * w[j] for j in range(n))
         out = c[:, 0] * w[-1]
         for j in range(1, n):
             out = out + st[s, (self.pos - j) % W] * w[-1 - j]
@@ -247,6 +280,10 @@ class DoryCache:
             out, H = delta_chunk(torch.zeros_like(st[0, 0]), v[0], k[0], beta[0], g[0], q[0], r)
             st[s, (self.chunk - 1) % self.ring] = H
             return out[None]
+        if self.few:
+            H = delta_few(st[s, (self.few[0] - 1) % self.ring], v[0], k[0], beta[0], g[0], r)
+            st[s, self.pos % self.ring] = H
+            return (H @ q[0].repeat_interleave(r, 1)[..., None])[..., 0][None]
         self.last[i] = (v[:, 0], k[:, 0], beta[:, 0], g[:, 0])
         H = delta_step(st[s, (self.pos - 1) % self.ring], *self.last[i], r)
         st[s, self.pos % self.ring] = H
@@ -315,7 +352,9 @@ class Dory2Like:
         """Calls with a start position address the cache themselves; the wavefront sets its rows before each call."""
         if ctx.start is None:
             return
-        if ctx.S > 1:
+        if ctx.S > 1 and ctx.start > 0:
+            cache.tokens(ctx.start, ctx.S, depth)
+        elif ctx.S > 1:
             cache.prompt(ctx.S, depth, ctx.extra.get("b", 0))
         else:
             pos = torch.full((1,), ctx.start, device=self.device)
@@ -342,7 +381,7 @@ class Dory2Like:
     def run_block(self, blk, h, ctx, key, cache):
         m = self.model
         self.place(ctx, cache, key)
-        rows = torch.full((1,), key, device=self.device) if cache.chunk else cache.depth
+        rows = torch.full((1,), key, device=self.device) if cache.chunk or cache.few else cache.depth
         again = (rows > 0) & (rows < self.K)
         rows = torch.where(rows == self.K, self.K + 1, rows)
         scale, shift, mix, leave = self.cond("seam", rows)

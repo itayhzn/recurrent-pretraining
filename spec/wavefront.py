@@ -233,9 +233,11 @@ def new_column(ad, cache, tok, p, seed):
 def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_cols=None, temp=0.0):
     """policy restart: a column starts as soon as its left neighbour has a guess, and restarts whenever that guess changes.
     policy fixed-D: the guess is the top token after D loops and is only checked when the left neighbour has done T loops.
-    policy draft: see wave_draft."""
+    policy draft: see wave_draft. policy spec-D: see block_spec."""
     if policy == "draft":
         return wave_draft(ad, ids, seed, T, max_new, stop_fn, temp)
+    if policy.startswith("spec"):
+        return block_spec(ad, ids, seed, T, max_new, stop_fn, int(policy.split("-")[1]), temp)
     D = int(policy.split("-")[1]) if policy.startswith("fixed") else None
     ids, toks = list(ids), []
     n0, dev = len(ids), ad.device
@@ -352,6 +354,59 @@ def wave_draft(ad, ids, seed, T, max_new, stop_fn, temp=0.0):
             if commit:
                 toks.append(cols.pop(0)["guess"])
                 stop = is_stop(ad, toks, stop_fn)
+    t1 = sync(ad)
+    return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
+
+
+def block_spec(ad, ids, seed, T, max_new, stop_fn, D, temp=0.0):
+    """Baseline: Dory2.0's own speculative decoding (`loop_draft` in NVIDIA's vLLM branch). A round drafts D tokens one by one with
+    a budget of one loop, then runs all T loops on the last token and the D drafts together and keeps the drafts up to the first
+    wrong one. As there, a round has D draft passes, the first of which also takes in what the draft has not seen yet. Unlike
+    there, draft and check share the input block, which does not depend on the number of loops (a little less work)."""
+    ids, toks, n0, dev = list(ids), [], len(ids), ad.device
+    stats = dict(ticks=0, col_loops=0, restarts=0, width=D + 1)
+    set_loops(ad, T)
+    t0 = sync(ad)
+
+    def one(tokens, start):  # input block
+        return ad.encode(torch.tensor([tokens], device=dev), cache, start)
+
+    def top(h, ctx, start, depth, last):
+        lg = ad.readout(h, ctx, cache, last, depth=depth)[0]
+        return pick(lg, temp, seed, range(start + ctx.S - len(lg), start + ctx.S)).tolist()
+
+    with torch.inference_mode():
+        cache = ad.new_cache(n0 + max_new + D + 4, ring=D + 4, draft=True)
+        ctx = one(ids, 0)
+        h = ff.teacher_states(ad, ctx, ctx.emb, T, (), cache)[0]
+        toks.append(top(h, ctx, 0, 0, True)[0])
+        ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, cache), ctx, cache, True, depth=T)
+        t_prompt = sync(ad)
+        n, seen, stop = n0, n0, is_stop(ad, toks, stop_fn)  # n: position of the last token; the draft has seen all before `seen`
+        behind = None  # input block output of the token before it, if the draft has not seen that one
+        while not stop and len(toks) < max_new:
+            cand, embs = [toks[-1]], []
+            for i in range(D):
+                ctx = one([cand[-1]], n + i)
+                embs.append(ctx.emb)
+                if i == 0 and seen < n:
+                    ctx = rx.Ctx(emb=torch.cat([behind, ctx.emb], 1), extra={}, S=2, start=n - 1)
+                h = ad.run_block(ad.teacher, ctx.emb, ctx, T, cache)
+                cand += top(h, ctx, ctx.start, T, True)
+            embs.append(one([cand[-1]], n + D).emb)
+            ctx = rx.Ctx(emb=torch.cat(embs, 1), extra={}, S=D + 1, start=n)
+            h = ff.teacher_states(ad, ctx, ctx.emb, T, (), cache)[0]
+            true = top(h, ctx, n, 0, False)
+            ok = next((i for i in range(D) if true[i] != cand[i + 1]), D)  # drafts that hold
+            stats["ticks"] += D + T
+            stats["col_loops"] += D + (seen < n) + T * (D + 1)
+            stats["restarts"] += ok < D
+            for t in true[: ok + 1]:
+                toks.append(t)
+                stop = is_stop(ad, toks, stop_fn)
+                if stop or len(toks) >= max_new:
+                    break
+            n, seen, behind = n + ok + 1, min(n + ok + 1, n + D), embs[-1]  # the draft has run on the last token and D - 1 drafts
     t1 = sync(ad)
     return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
 
@@ -561,10 +616,11 @@ def exp_wf(args):
     ad, st, items, row, stop = setup(args, "wf")
     warm = False
     for ex, ids, seed in items():
-        if not warm:  # the first calls of a process are slow: run both decoders once without recording
+        if not warm:  # the first calls of a process are slow: run every decoder once without recording
             for _ in range(2):
                 gen(ad, ids, seed, ad.T, 60, None)
-                wave_gen(ad, ids, seed, ad.T, 60, None)
+                for pol in args.policies:
+                    wave_gen(ad, ids, seed, ad.T, 60, None, pol.partition("@")[0], int(pol.partition("@")[2] or 1))
             warm = True
         for T in args.loops or [ad.T]:
             for temp in args.temps:
