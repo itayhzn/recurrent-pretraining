@@ -85,7 +85,7 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
                         n = t + 1
                         break
             if n < T:
-                cache.fill_loops(range(n, T), n - 1)
+                fill_loops(ad, cache, range(n, T), n - 1)
             lp = lps[-1] if lps else torch.log_softmax(ad.readout(h, ctx, readout_cache(ad, cache), True)[0, -1], -1)
             cache.advance()
             nxt = int(pick(lp[None], temp, seed, [len(ids) - 1]))
@@ -105,6 +105,16 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
     if probe:
         out["rec"] = np.stack(rec)  # [token, (top1, max prob, prob of the final token, KL to final, KL step), loop]
     return out
+
+
+def fill_loops(ad, cache, loops, src):
+    """After an early exit the skipped loops get the newest keys and values of the last loop that ran."""
+    if isinstance(cache, rx.SlotCache):
+        return cache.fill_loops(loops, src)
+    for t in loops:
+        for j in range(ad.L):
+            for store in (cache.k, cache.v):
+                store[t * ad.L + j] = torch.cat([store[t * ad.L + j], store[src * ad.L + j][:, :, -1:]], 2)
 
 
 def readout_cache(ad, cache):
