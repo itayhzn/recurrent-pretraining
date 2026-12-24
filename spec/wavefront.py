@@ -718,7 +718,7 @@ def exp_width(args):
     st.finish({})
 
 
-if __name__ == "__main__":
+def parser():
     ap = ff.build_parser()
     ap.add_argument("--loops", type=int, nargs="*", default=[], help="total loop counts (default: the model's own)")
     ap.add_argument("--eps", type=float, nargs="*", default=[], help="closed: thresholds of the adaptive exit")
@@ -732,4 +732,8 @@ if __name__ == "__main__":
     ap.add_argument("--dtype", default="fp32", choices=["fp32", "bf16"])
     ap.add_argument("--zero-shot", action="store_true", help="no worked examples in the prompts")
     ap.add_argument("--policies", nargs="*", default=["restart", "fixed-4", "fixed-8"], help="wf: policy or policy@every")
-    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, batch=exp_batch, extend=exp_extend, wf=exp_wf, width=exp_width), parser=ap)
+    return ap
+
+
+if __name__ == "__main__":
+    fh.main(extra_exps=dict(settle=exp_settle, closed=exp_closed, batch=exp_batch, extend=exp_extend, wf=exp_wf, width=exp_width), parser=parser())
