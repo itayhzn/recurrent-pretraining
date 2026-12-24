@@ -11,6 +11,9 @@ policy (all greedy or with the noise of `pick`, all with the output of plain dec
                      loops A, 2A, 4A, ... and the last one
   loopfill-A-B[-N]   LoopFill (2611.19649): a tree of at most N = 16 drafts from suffix lookups (this text and earlier answers) and the
                      two best tokens after loops A and B
+  wavecopy-E-P-N-S-G  our wavefront with copied tokens: checks after every E-th loop, drafts that are right with at least P percent, at
+                     most N tokens per call, copies from S earlier places, G guesses per readout
+                     (on Dory2.0 the draft row gives the guesses, and E has no meaning)
   das-U-J            DAS-Wave (2609.34538): J rounds of U loops on a growing window that reads the last loop's cache, then a full check
 
 One engine runs all of them. A token in flight is a slot of the cache. A call has a single batch row with all tokens, whatever their
@@ -29,7 +32,7 @@ import torch.nn.functional as F
 import wavefront as wf
 from wavefront import fh, ff, rx
 
-NAMES = ("pipe", "loopspec", "loopcache", "copyloop", "loopskim", "loopfill", "das")
+NAMES = ("pipe", "loopspec", "loopcache", "copyloop", "loopskim", "loopfill", "das", "wavecopy")
 
 
 class PackCache(wf.WaveCache):
@@ -53,6 +56,8 @@ class PackCache(wf.WaveCache):
 
 class Engine:
     """The tokens in flight and everything the model computes for them. A token is named by its slot in the cache."""
+
+    dory = False
 
     def __init__(self, ad, ids, seed, T, max_new, stop_fn, temp, extra):
         self.ad, self.seed, self.T, self.temp, self.max_new, self.stop_fn = ad, seed, T, temp, max_new, stop_fn
@@ -175,6 +180,95 @@ class Engine:
         ad = self.ad
         return dict(tokens=self.toks, time_s=t1 - self.t0, decode_s=t1 - self.t_prompt,
                     text=ad.decode([t for t in self.toks if t not in ad.stop_ids]), **self.stats)
+
+
+class DoryEngine(Engine):
+    """The same for Dory2.0. Its loops are only readable after the last one, so a new token also runs as a draft: the same model with a
+    budget of one loop, in caches of its own. The readout after loop 1 is that of the draft. Only for `wavecopy`."""
+
+    dory = True
+
+    def __init__(self, ad, ids, seed, T, max_new, stop_fn, temp, extra):
+        self.ad, self.seed, self.T, self.temp, self.max_new, self.stop_fn = ad, seed, T, temp, max_new, stop_fn
+        self.ids, self.toks, dev = list(ids), [], ad.device
+        n0, self.S, places = len(ids), len(ids) + max_new + extra + 1, extra
+        wf.set_loops(ad, T)
+        self.t0 = wf.sync(ad)
+        c = self.cache = wf.d2.DoryTree(ad.model, T, self.S, ring=places, draft=True)
+        ctx = ad.encode(torch.tensor([self.ids], device=dev), c, 0)
+        h = ff.teacher_states(ad, ctx, ctx.emb, T, (), c)[0]
+        self.toks.append(int(wf.pick(ad.readout(h, ctx, c, True)[:, -1], temp, seed, [n0 - 1])))
+        ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, c), ctx, c, True, depth=T)  # the prompt in the draft's caches
+        self.H = torch.zeros(self.S, 1, ad.d, device=dev, dtype=h.dtype)
+        self.E, self.D = torch.zeros_like(self.H), torch.zeros_like(self.H)  # D: states of the draft
+        self.tok, self.pos, self.depth, self.parent, self.place = (np.zeros(self.S, np.int64) for _ in range(5))
+        self.before = np.zeros((self.S, 3), np.int64)
+        self.sees = np.zeros((self.S, self.S), bool)
+        self.sees[n0 - 1, :n0] = True
+        self.pos[n0 - 1], self.before[n0 - 1] = n0 - 1, (1, 2, 2)
+        self.free, self.places, self.done = list(range(n0, self.S)), list(range(3, places)), [2, 1, 0]
+        self._last, self.top = n0 - 1, n0
+        self.stats = dict(ticks=0, col_loops=0, restarts=0, width=0, host_s=0.0)
+        self.call = rx.Ctx(emb=None, extra={}, S=1, start=None)
+        self.t_prompt = wf.sync(ad)
+        self.stop = wf.is_stop(ad, self.toks, stop_fn)
+
+    @property
+    def last(self):
+        return self._last
+
+    @last.setter
+    def last(self, s):  # a token is final: of these, only the newest three are still read by the convolutions
+        self._last = s
+        self.done.append(int(self.place[s]))
+        self.places.append(self.done.pop(0))
+
+    def new(self, parent, tokens):
+        out = super().new(parent, tokens)
+        for s in out:
+            p = self.parent[s]
+            self.place[s], self.before[s] = self.places.pop(), (self.place[p], *self.before[p, :2])
+        return out
+
+    def drop(self, slots):
+        super().drop(slots)
+        self.places += [int(self.place[s]) for s in slots]
+
+    def rows(self, slots, depth):
+        """Tells the cache the rows of the next call."""
+        row = {(s, d): r for r, (s, d) in enumerate(zip(slots, depth))}
+        s = np.asarray(slots)
+        self.cache.calls(slots, self.place[s].tolist(), depth, [row.get((int(p), d), -1) for p, d in zip(self.parent[s], depth)],
+                         self.before[s].tolist(), self.sees[s, : self.top])
+
+    def enter(self, slots, fresh=True):
+        slots = list(map(int, slots))
+        self.rows(slots, [0] * len(slots))
+        at, tok = self.up(np.stack([slots, self.tok[slots]]))
+        self.E[at] = self.H[at] = self.ad.embed(tok[:, None], self.cache)
+
+    def advance(self, slots, row=None):
+        slots = list(map(int, slots))
+        fresh, n = [s for s in slots if self.depth[s] == 0], len(slots)
+        self.rows(slots + fresh, self.depth[slots].tolist() + [self.T] * len(fresh))
+        at = self.cache.at
+        self.call.emb = self.E[at]
+        h = self.ad.run_block(self.ad.teacher, self.H[at], self.call, 0, self.cache)
+        self.H[at[:n]] = h[:n]
+        if fresh:
+            self.D[at[n:]] = h[n:]
+        self.depth[slots] += 1
+        self.stats["ticks"] += 1
+        self.stats["col_loops"] += len(at)
+        self.stats["width"] = max(self.stats["width"], len(at))
+
+    def logits(self, slots):
+        slots = list(map(int, slots))
+        end = [bool(self.depth[s] == self.T) for s in slots]
+        self.rows(slots, [0 if x else self.T for x in end])
+        at = self.cache.at
+        h = torch.where(torch.tensor(end, device=at.device)[:, None, None], self.H[at], self.D[at])
+        return self.ad.readout(h, self.call, self.cache)[:, -1]
 
 
 def copy_tail(context, limit, shortest, longest=4):
@@ -507,11 +601,158 @@ def das(e, updates, rounds, width=32, start=2):
         e.drop(win[n:])
 
 
+# ======================================================================================================================
+# Our wavefront with copied tokens
+# ======================================================================================================================
+
+class Draft:
+    """A token in flight: w is the current estimate that it is right, given that its parent is."""
+    __slots__ = ("tok", "parent", "kids", "w", "slot", "depth")
+
+    def __init__(self, tok, parent, w):
+        self.tok, self.parent, self.kids, self.w, self.slot, self.depth = tok, parent, {}, w, None, 0
+
+
+def copies_of(context, length, sources, shortest=1, longest=8):
+    """Up to `sources` continuations of the context that start with different tokens, those of the longest matching suffixes first and
+    the latest ones first among equals: [(tokens, length of the match)]."""
+    out, seen, n = [], set(), len(context)
+    for m in range(min(longest, n - 1) if sources else 0, shortest - 1, -1):
+        i = context.rfind(context[-m:], 0, n - 1)
+        while i >= 0:
+            c = context[i + m]
+            if c not in seen:
+                seen.add(c)
+                k = m
+                while k < 32 and k < n - 1 and i + m - k > 0 and context[i + m - k - 1] == context[-k - 1]:
+                    k += 1
+                out.append(([ord(x) for x in context[i + m:i + m + length]], k))
+                if len(out) == sources:
+                    return out
+            i = context.rfind(context[-m:], 0, i + m - 1)
+    return out
+
+
+def wavecopy(e, checks, least, most, sources, guesses, length=8):
+    """The wavefront as a tree of drafts. A draft comes from an early readout of its parent, with the probability it has there, or is
+    copied from what followed the same m tokens earlier in the text, with probability m / (m + 2). Every later readout of the parent
+    replaces the estimate. A draft stays in flight as long as it is right with probability `least` (the product along its path); at most
+    `most` tokens run in one call. The output is that of the last loop, as always."""
+    T, root, clock = e.T, Draft(e.toks[0], None, 1.0), time.perf_counter
+    context = "".join(map(chr, e.ids))  # the text before the root
+
+    def score(d):
+        s = 1.0
+        while d is not root:
+            s, d = s * d.w, d.parent
+        return s
+
+    def child(d, t, w):
+        x = d.kids.get(t)
+        if x is None:
+            x = d.kids[t] = Draft(t, d, w)
+            return x, True
+        x.w = max(x.w, w)
+        return x, False
+
+    def search(d):
+        s, path, x = score(d), [], d
+        if s < least:
+            return
+        while x is not None:
+            path.append(chr(x.tok))
+            x = x.parent
+        for tokens, m in copies_of(context + "".join(path[::-1]), length, sources):
+            x, p = d, s
+            for t in tokens:
+                p *= m / (m + 2)
+                if p < least:
+                    break
+                x, _ = child(x, t, m / (m + 2))
+                m += 1
+
+    t0 = clock()
+    search(root)
+    while e.running():
+        # the drafts worth their place, parents first
+        order, todo = [], [(1.0, root)]
+        for s, d in todo:
+            order.append((s, d))
+            todo += [(s * x.w, x) for x in d.kids.values()]
+        order.sort(key=lambda x: -x[0])
+        keep, live, new = set(), [], []
+        for s, d in order:
+            if d is root or (s >= least and d.parent in keep and (d.depth == T or len(live) < most)):
+                keep.add(d)
+                if d.depth < T:
+                    live.append(d)
+                if d.slot is None:
+                    d.slot = e.new(e.last if d is root else d.parent.slot, [d.tok])[0]
+                    new.append(d.slot)
+            else:
+                d.parent.kids.pop(d.tok, None)
+                if d.slot is not None:
+                    e.drop([d.slot])
+        e.stats["host_s"] += clock() - t0
+        if new:
+            e.enter(new)
+        e.advance([d.slot for d in live])
+        for d in live:
+            d.depth += 1
+        due = [d for d in live if d.depth in checks]
+        if not due:
+            t0 = clock()
+            continue
+        # every readout: the next token, the best guesses with their probabilities, and the probabilities of the drafts that follow
+        lg, slots = e.logits([d.slot for d in due]), [d.slot for d in due]
+        held = max(1, max(len(d.kids) for d in due))
+        kids = torch.tensor([list(d.kids) + [0] * (held - len(d.kids)) for d in due], device=lg.device)
+        top, prob = wf.pick(lg, e.temp, e.seed, e.pos[np.asarray(slots)].tolist()), torch.softmax(lg / (e.temp or 1.0), -1)
+        p, c = prob.topk(guesses)
+        out = torch.cat([top[:, None].double(), p.double(), c.double(), prob.gather(1, kids).double()], 1).tolist()
+        t0, fresh = clock(), []
+        for d, r in zip(due, out):
+            if d.depth == T:
+                t = int(r[0])
+                for x in d.kids.values():
+                    x.w = 0.0
+                x, made = child(d, t, 1.0)
+                if made:
+                    fresh.append(x)
+                continue
+            for x, w in zip(d.kids.values(), r[1 + 2 * guesses:]):
+                x.w = w
+            s = score(d)
+            for i in range(guesses):
+                w = max(r[1], 0.5) if i == 0 else r[1 + i]  # the best guess is right at least half of the time
+                if s * w >= least:
+                    x, made = child(d, int(r[1 + guesses + i]), w)
+                    if made:
+                        fresh.append(x)
+        while root.depth == T:
+            nxt = next(x for x in root.kids.values() if x.w == 1.0)
+            if not e.emit(nxt.tok):
+                return
+            e.stats["restarts"] += nxt.slot is None  # nobody had guessed it
+            gone = [x for x in root.kids.values() if x is not nxt]
+            for x in gone:
+                gone += x.kids.values()
+            e.drop([x.slot for x in gone if x.slot is not None])
+            dead = set(gone)
+            fresh = [x for x in fresh if x not in dead]
+            context, e.last = context + chr(root.tok), root.slot
+            root, nxt.parent, nxt.w = nxt, None, 1.0
+        for d in fresh:
+            search(d)
+
+
 def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
     name, *arg = policy.split("-")
-    extra = dict(loopspec=300, loopfill=80, das=80).get(name, 12 * (T + 2))
+    if name in ("draft", "spec", "restart", "fixed"):  # decoders of wavefront.py
+        return dict(wf.wave_gen(ad, ids, seed, T, max_new, stop_fn, policy, temp=temp), host_s=0.0)
+    extra = dict(loopspec=300, loopfill=80, das=80, wavecopy=160).get(name, 12 * (T + 2))
     with torch.inference_mode():
-        e = Engine(ad, ids, seed, T, max_new, stop_fn, temp, extra)
+        e = (DoryEngine if isinstance(ad, wf.d2.Dory2Like) else Engine)(ad, ids, seed, T, max_new, stop_fn, temp, extra)
         F.scaled_dot_product_attention = wf._masked_sdpa
         try:
             if name == "pipe":
@@ -526,6 +767,8 @@ def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
                 loopspec(e, int(arg[0]), int(arg[1]))
             elif name == "loopfill":
                 loopfill(e, int(arg[0]), int(arg[1]), earlier or Suffixes(), *map(int, arg[2:]))
+            elif name == "wavecopy":
+                wavecopy(e, {1, T} if e.dory else {k for k in range(1, T + 1) if k % int(arg[0]) == 0} | {T}, int(arg[1]) / 100, *map(int, arg[2:]))
             elif name == "das":
                 das(e, int(arg[0]), int(arg[1]))
             else:
@@ -544,13 +787,16 @@ def checks_of_loopskim(first, T):
 def exp_prior(args):
     """Every decoder on the same prompts as plain decoding, all in one process on one GPU. LoopFill also searches the earlier answers of
     this benchmark, so the prompts of a benchmark belong into one run and stay in order."""
-    ad, st, items, row, stop = wf.setup(args, "prior")
+    ad, st, items, row, stop = wf.setup(args, args.exp)
+    skipped = {ex["id"] for ex in wf.bm.test_set(args, args.bench, args.n)[: args.skip]}
     T, earlier, warm = args.loops[0] if args.loops else ad.T, Suffixes(), False
     for f in sorted(st.dir.glob("runs-part*.parquet"), key=lambda f: f.stat().st_mtime):  # an interrupted run goes on
         d = pd.read_parquet(f)
         for t in d[d.policy == "plain"].tokens:
             earlier.add([int(x) for x in t.split()] + [-1])
     for ex, ids, seed in items():
+        if ex["id"] in skipped:
+            continue
         for _ in range(0 if warm else 2):  # the first calls of a process are slow
             wf.gen(ad, ids, seed, T, 60, None)
             for p in args.policies:
@@ -567,4 +813,6 @@ def exp_prior(args):
 
 
 if __name__ == "__main__":
-    fh.main(extra_exps=dict(prior=exp_prior), parser=wf.parser())
+    ap = wf.parser()
+    ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
+    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior), parser=ap)

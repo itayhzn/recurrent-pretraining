@@ -106,9 +106,13 @@ class Dory2(nn.Module):
         q = q.view(N, S, self.nh, self.hd).transpose(1, 2)
         k, v = (t.view(N, S, self.nkv, self.hd).transpose(1, 2) for t in (k, v))
         k, v, mask = cache.kv(i, k, v)
+        if cache.packed:  # the tokens of all rows as one batch row, see DoryTree.kv
+            q = q.transpose(0, 2)
         r = self.nh // self.nkv
         k, v = k.repeat_interleave(r, 1), v.repeat_interleave(r, 1)
         o = _sdpa(q, k, v, attn_mask=mask, is_causal=mask is None and S > 1)
+        if cache.packed:
+            o = o.transpose(0, 2)
         return self.lin(f"layers.{i}.mixer.o_proj", o.transpose(1, 2).reshape(N, S, -1))
 
     def gdp(self, i, h, cache):
@@ -187,6 +191,25 @@ def delta_few(H0, v, k, beta, g, r):
     return (torch.exp(c)[..., None, None] * H0[:, None] + new).transpose(0, 1)
 
 
+def delta_runs(H0, v, k, beta, g, past, r):
+    """The updates of several runs of consecutive tokens, solved together, with the state after every token. H0 [runs, HV, V, Kd]; v
+    [runs, S, M, HV, V] and so on; tokens that pad a shorter run have beta 0; past [S, S M]: which updates a token has seen.
+    Only decays between two tokens appear (one token can decay by exp(-50)), so nothing overflows. Returns [runs, S, HV, V, Kd]."""
+    M = v.shape[2]
+    c = g.cumsum(1).transpose(1, 2)  # [runs, HV, S]
+    cs = c.repeat_interleave(M, 2)
+    dec = torch.exp((cs[..., :, None] - cs[..., None, :]).clamp(max=0))  # [runs, HV, S M, S M]
+    kk = k.flatten(1, 2).transpose(1, 2)  # [runs, H, S M, Kd]
+    A = (kk @ kk.transpose(2, 3)).repeat_interleave(r, 1)
+    kr = kk.repeat_interleave(r, 1)
+    B = beta.flatten(1, 2).transpose(1, 2)[..., None]  # [runs, HV, S M, 1]
+    rhs = B * (v.flatten(1, 2).transpose(1, 2) - torch.exp(cs)[..., None] * (kr @ H0.transpose(2, 3)))
+    u = torch.linalg.solve_triangular(B * dec * A, rhs, upper=False, unitriangular=True)  # reads the lower triangle only
+    w = dec[:, :, M - 1::M] * past
+    new = (w[..., None, :] * u.transpose(2, 3)[:, :, None]) @ kr[:, :, None]  # [runs, HV, S, V, Kd]
+    return (torch.exp(c)[..., None, None] * H0[:, :, None] + new).transpose(1, 2)
+
+
 class DoryCache:
     """Keys and values for all positions; recurrent states and convolution inputs only for the newest `ring` positions.
     Rows of a call: prompt b[r], loop depth[r], position pos[r]. A prompt pass is one row with all its tokens.
@@ -200,6 +223,7 @@ class DoryCache:
         p = m.P["norm_f.weight"]
         self.dev, self.dt = p.device, p.dtype
         self.chunk = self.few = None
+        self.packed = False
 
     def new(self, i, shape, dtype):
         R = 1 if i < self.m.nI else self.R if i < self.m.nI + self.m.nR else self.O
@@ -307,6 +331,85 @@ class DoryCache:
 
     def fill_loops(self, loops, src):
         self.fill(torch.zeros(1, dtype=torch.long, device=self.dev), loops, src)
+
+
+class DoryTree(DoryCache):
+    """Cache for a tree of tokens of one prompt. Keys and values live in one slot per token, as in prior.PackCache, recurrent states and
+    convolution inputs in a small pool of places. In one call, tokens may do the same loop as their parents: each such chain is a run,
+    whose updates are solved together. A token that several chains share is computed in each of them and stored once."""
+
+    def prompt(self, n, depth, b=0):  # its last tokens take the places 0 (the last one), 1, 2
+        super().prompt(n, depth, b)
+        self.packed = False
+
+    def calls(self, slot, place, depth, parent, before, sees):
+        """The rows of the next call. parent: the row of the parent if it does the same loop in this call, else -1. before [N, 3]: the
+        places of the three tokens before each. sees [N, slots]: the slots that a token attends to."""
+        N, chains, more = len(slot), [], set(parent)
+        for r in range(N):
+            if r not in more:
+                c = [r]
+                while parent[c[-1]] >= 0:
+                    c.append(parent[c[-1]])
+                chains.append(c[::-1])
+        L, G = max(map(len, chains)), len(chains)
+        self.solve = L > 1
+        used = sorted(set(depth))
+        ints = [slot, place, depth, [used.index(d) for d in depth], *zip(*before)]
+        if self.solve:
+            home = {r: (i, j) for i, c in enumerate(chains) for j, r in enumerate(c)}
+            ints += [[home[r][0] for r in range(N)], [home[r][1] for r in range(N)]]
+        x = torch.tensor(ints, device=self.dev)
+        self.chunk, self.few, self.packed, self.b = None, None, True, x[0] * 0
+        self.at, self.place, self.depth, which, self.before = x[0], x[1], x[2], x[3], x[4:7]
+        if self.solve:
+            self.home, M = (x[7], x[8]), self.m.M
+            self.chain = torch.tensor([c + [0] * (L - len(c)) for c in chains], device=self.dev)
+            self.real = torch.tensor([[1.0] * len(c) + [0.0] * (L - len(c)) for c in chains], device=self.dev)[..., None, None]
+            self.past = torch.tensor([[float(j < (i + 1) * M) for j in range(L * M)] for i in range(L)], device=self.dev)
+        see = torch.from_numpy(sees).to(self.dev)
+        self.lmax = see.shape[1]
+        full = lambda R, at: (see[:, None] & (at[:, None] == torch.arange(R, device=self.dev))[..., None]).reshape(1, 1, N, -1)  # noqa: E731
+        o = slice(int(used[0] == self.T), 1 + int(used[-1] == self.T))  # in the output block: the model's caches, the draft's or both
+        self.keys = dict(I=(slice(0, 1), see[None, None]), R=(x.new_tensor(used), full(len(used), which)),
+                         O=(o, full(o.stop - o.start, (x[2] == self.T).long() - o.start)))
+
+    def kv(self, i, k, v):
+        if not self.packed:
+            return super().kv(i, k, v)
+        (K, V), s = self.kvs[i], self.slot(i)
+        K[s, :, self.at], V[s, :, self.at] = k[:, :, 0], v[:, :, 0]
+        at, mask = self.keys["I" if i < self.m.nI else "R" if i < self.m.nI + self.m.nR else "O"]
+        return *(X[at, :, : self.lmax].transpose(0, 1).flatten(1, 2)[None] for X in (K, V)), mask
+
+    def conv(self, i, c, w):
+        s, n = self.slot(i), w.shape[0]
+        if not self.packed:
+            out = super().conv(i, c, w)
+            for j in range(n - 1):
+                self.cvs[i][s, j] = c[0, self.chunk - 1 - j]
+            return out
+        st = self.cvs[i]
+        st[s, self.place] = c[:, 0]  # first, since a token may follow another one of the same call
+        out = c[:, 0] * w[-1]
+        for j in range(1, n):
+            out = out + st[s, self.before[j - 1]] * w[-1 - j]
+        return out[:, None]
+
+    def state(self, i, v, k, beta, g, q):
+        s, r = self.slot(i), v.shape[3] // k.shape[3]
+        if not self.packed:
+            out = super().state(i, v, k, beta, g, q)
+            self.sts[i][s, 0] = self.sts[i][s, (self.chunk - 1) % self.ring].clone()
+            return out
+        st = self.sts[i]
+        if self.solve:
+            c, a = self.chain, self.chain[:, 0]
+            H = delta_runs(st[s[a], self.before[0][a]], v[c, 0], k[c, 0], beta[c, 0] * self.real, g[c, 0], self.past, r)[self.home]
+        else:
+            H = delta_step(st[s, self.before[0]], v[:, 0], k[:, 0], beta[:, 0], g[:, 0], r)
+        st[s, self.place] = H
+        return (H @ q[:, 0].repeat_interleave(r, 1)[..., None])[..., 0][:, None]
 
 
 class Dory2Like:
