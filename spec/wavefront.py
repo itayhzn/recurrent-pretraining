@@ -423,13 +423,32 @@ def batch_size(ad, T, max_len, gb):
              for a, b in ((0, ad.model.nI), (ad.model.nI, ad.model.nI + ad.model.nR), (ad.model.nI + ad.model.nR, None))]
         kv = (n[0] + n[1] * T + n[2]) * 2 * c["num_key_value_heads"] * c["head_dim"] * 4 * max_len
         one = kv + (n[3] + n[4] * T + n[5]) * 2 * ad.model.HV * ad.model.V * ad.model.Kd * 4
-    else:
-        one = ad.L * T * 2 * c.num_key_value_heads * (ad.d // c.num_attention_heads) * 4 * max_len
+    else:  # layers in the loop, and those before and after it
+        n = ad.L * T if hasattr(ad, "L") else ad.C * T + ad.P + len(ad.model.transformer.coda)
+        one = n * 2 * c.num_key_value_heads * (ad.d // c.num_attention_heads) * 4 * max_len
     return max(1, min(48, int(gb * 1e9 / one)))
 
 
-def batch_gen(ad, prompts, T, max_new, gb, eps=None):
-    """Greedy decoding with T loops (or the adaptive exit of `gen`); a finished prompt gives its place to the next one."""
+def columns(ad, cache, tok, pos, seeds):
+    """Embeddings and first states of one new token per prompt. The rows of the cache are set."""
+    if getattr(ad, "own_cache", False):
+        x = ad.embed(tok, cache)
+        return x, x
+    if isinstance(ad, ff.OuroLike):
+        x = ad.model.model.embed_tokens(tok)
+        return x, x
+    x = ad.model.transformer.wte(tok)
+    if ad.emb_scale != 1:
+        x = x * ad.emb_scale
+    fr = wave_ctx(ad, x, pos).extra["freqs"]
+    for i, blk in enumerate(ad.model.transformer.prelude):
+        x = blk(x, fr, torch.tensor(i), None, cache)
+    return x, torch.cat([ad.init_state(rx.Ctx(emb=x[r:r + 1], extra={}, S=1, start=p), s, p) for r, (s, p) in enumerate(zip(seeds, pos.tolist()))])
+
+
+def batch_gen(ad, prompts, T, max_new, gb, eps=None, seeds=None, stop_fn=None):
+    """Greedy decoding with T loops (or the adaptive exit of `gen`); a finished prompt gives its place to the next one.
+    seeds: of the prompts, for the models whose states start from noise."""
     set_loops(ad, T)
     torch.cuda.empty_cache()  # the caches of the previous loop count have other shapes
     dev, max_len = ad.device, max(map(len, prompts)) + max_new + 2
@@ -441,16 +460,16 @@ def batch_gen(ad, prompts, T, max_new, gb, eps=None):
         def push(b, tok):
             g = live[b]
             g["tokens"].append(tok)
-            if tok in ad.stop_ids or len(g["tokens"]) >= max_new:
+            if is_stop(ad, g["tokens"], stop_fn) or len(g["tokens"]) >= max_new:
                 out[g["i"]] = live.pop(b)
 
         def start(b):
             i = todo.pop()
             ids = torch.tensor([prompts[i]], device=dev)
             n = ids.shape[1]
-            sc = cache if own else ad.new_cache(n + 2)
+            sc = cache if own else new_cache(ad, n + 2)
             ctx = ad.encode(ids, sc, 0, b) if own else ad.encode(ids, sc, 0)
-            h = ff.teacher_states(ad, ctx, ad.init_state(ctx, 0, 0), T, (), sc)[0]
+            h = ff.teacher_states(ad, ctx, ad.init_state(ctx, seeds[i] if seeds else 0, 0), T, (), sc)[0]
             tok = int(ad.readout(h, ctx, sc, True)[0, -1].argmax())
             if not own:
                 cache.load(sc, n, b)
@@ -472,20 +491,20 @@ def batch_gen(ad, prompts, T, max_new, gb, eps=None):
                 tok = torch.tensor([[live[x]["tokens"][-1]] for x in bs], device=dev)
                 zero = torch.zeros_like(pos)
                 cache.rows(pos, zero, b)
-                emb = ad.embed(tok, cache) if own else ad.model.model.embed_tokens(tok)
+                emb, h0 = columns(ad, cache, tok, pos, [seeds[live[x]["i"]] if seeds else 0 for x in bs])
                 if eps is None:
-                    h, ctx = emb, wave_ctx(ad, emb, pos)
+                    h, ctx = h0, wave_ctx(ad, emb, pos)
                     for t in range(T):
                         cache.rows(pos, zero + t, b)
-                        h = ad.run_block(ad.teacher, h, ctx, 0, cache)
+                        h = ad.run_block(ad.teacher, h, ctx, getattr(cache, "P", 0), cache)
                     cache.rows(pos, zero, b)
                     nxt, n = ad.readout(h, ctx, cache)[:, -1].argmax(-1), [T] * len(bs)
                 else:
-                    act, h, prev, nxt, n = torch.arange(len(bs), device=dev), emb, None, zero.clone(), zero + T
+                    act, h, prev, nxt, n = torch.arange(len(bs), device=dev), h0, None, zero.clone(), zero + T
                     for t in range(T):
                         ctx = wave_ctx(ad, emb[act], pos[act])
                         cache.rows(pos[act], zero[act] + t, b[act])
-                        h = ad.run_block(ad.teacher, h, ctx, 0, cache)
+                        h = ad.run_block(ad.teacher, h, ctx, getattr(cache, "P", 0), cache)
                         cache.rows(pos[act], zero[act], b[act])
                         lp = torch.log_softmax(ad.readout(h, ctx, cache)[:, -1], -1)
                         nxt[act] = lp.argmax(-1)
@@ -603,7 +622,8 @@ def exp_batch(args):
         return
     runs = [("fixed", T, 0.0) for T in args.loops] + [("exit", ad.T, e) for e in args.eps]
     for kind, T, eps in runs:
-        for (ex, ids, _), g in zip(batch, batch_gen(ad, [b[1] for b in batch], T, args.max_new, args.cache_gb, eps or None)):
+        for (ex, ids, _), g in zip(batch, batch_gen(ad, [b[1] for b in batch], T, args.max_new, args.cache_gb, eps or None,
+                                                       [b[2] for b in batch], stop)):
             g["time_s"] = 0.0
             st.add("runs", row(ex, g, kind=kind, T=T, eps=eps, mean_loops=float(np.mean(g["loops"][1:] or [T])), wave=0, ticks=0,
                                col_loops=0, restarts=0, n_prompt=len(ids)))
