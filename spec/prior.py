@@ -825,6 +825,10 @@ def full_set(args, bench):
     size = dict(gsm8k=1319, svamp=1000, bbh=6511, mmlu=14042, ifeval=541)[bench]
     if len(out) != size or len({e["id"] for e in out}) != size:
         raise ValueError(f"{bench}: {len(out)} questions instead of {size}")
+    if args.tasks:  # all questions of these tasks or subjects only
+        if missing := set(args.tasks) - {e["task"] for e in out}:
+            raise ValueError(f"{bench} has no {missing}")
+        out = [e for e in out if e["task"] in args.tasks]
     return out
 
 
@@ -866,4 +870,5 @@ def _chosen(args):
 if __name__ == "__main__":
     ap = wf.parser()
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
+    ap.add_argument("--tasks", nargs="*", default=[], help="full, fullacc: only these tasks of BBH or subjects of MMLU")
     fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc), parser=ap)
