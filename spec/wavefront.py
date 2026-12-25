@@ -93,6 +93,8 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
             lp = lps[-1] if lps else torch.log_softmax(ad.readout(h, ctx, readout_cache(ad, cache), True)[0, -1], -1)
             cache.advance()
             nxt = int(pick(lp[None], temp, seed, [len(ids) - 1]))
+            if i == 0:
+                t_prompt = sync(ad)
             if probe:
                 L = torch.stack(lps)
                 P = L.exp()
@@ -105,7 +107,8 @@ def gen(ad, ids, seed, T, max_new, stop_fn, probe=False, eps=None, temp=0.0):
             loops.append(n)
             if is_stop(ad, toks, stop_fn):
                 break
-    out = dict(tokens=toks, time_s=sync(ad) - t0, loops=loops, text=ad.decode([t for t in toks if t not in ad.stop_ids]))
+    t1 = sync(ad)
+    out = dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, loops=loops, text=ad.decode([t for t in toks if t not in ad.stop_ids]))
     if probe:
         out["rec"] = np.stack(rec)  # [token, (top1, max prob, prob of the final token, KL to final, KL step), loop]
     return out
@@ -320,7 +323,7 @@ def wave_draft(ad, ids, seed, T, max_new, stop_fn, temp=0.0):
         toks.append(int(pick(ad.readout(h, ctx, cache, True)[:, -1], temp, seed, [n0 - 1])))
         ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, cache), ctx, cache, True, depth=T)  # the prompt in the draft's caches
         t_prompt = sync(ad)
-        cols, spawn, stop = [], (n0, toks[0]), is_stop(ad, toks, stop_fn)
+        cols, spawn, stop, at = [], (n0, toks[0]), is_stop(ad, toks, stop_fn), [0]
         while not stop and len(toks) < max_new:
             fresh = spawn is not None
             if fresh:
@@ -353,9 +356,10 @@ def wave_draft(ad, ids, seed, T, max_new, stop_fn, temp=0.0):
                 spawn = None
             if commit:
                 toks.append(cols.pop(0)["guess"])
+                at.append(stats["ticks"])
                 stop = is_stop(ad, toks, stop_fn)
     t1 = sync(ad)
-    return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
+    return dict(tokens=toks, at=at, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
 
 
 def block_spec(ad, ids, seed, T, max_new, stop_fn, D, temp=0.0):
@@ -383,6 +387,7 @@ def block_spec(ad, ids, seed, T, max_new, stop_fn, D, temp=0.0):
         ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, cache), ctx, cache, True, depth=T)
         t_prompt = sync(ad)
         n, seen, stop = n0, n0, is_stop(ad, toks, stop_fn)  # n: position of the last token; the draft has seen all before `seen`
+        at = [0]
         behind = None  # input block output of the token before it, if the draft has not seen that one
         while not stop and len(toks) < max_new:
             cand, embs = [toks[-1]], []
@@ -403,12 +408,13 @@ def block_spec(ad, ids, seed, T, max_new, stop_fn, D, temp=0.0):
             stats["restarts"] += ok < D
             for t in true[: ok + 1]:
                 toks.append(t)
+                at.append(stats["ticks"])
                 stop = is_stop(ad, toks, stop_fn)
                 if stop or len(toks) >= max_new:
                     break
             n, seen, behind = n + ok + 1, min(n + ok + 1, n + D), embs[-1]  # the draft has run on the last token and D - 1 drafts
     t1 = sync(ad)
-    return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
+    return dict(tokens=toks, at=at, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
 
 
 # ======================================================================================================================

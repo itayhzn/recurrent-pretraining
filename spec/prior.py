@@ -21,6 +21,7 @@ loops, and copies the keys and values of each loop once, however many tokens the
 """
 from __future__ import annotations
 
+import ctypes
 import heapq
 import os
 import time
@@ -84,7 +85,8 @@ class Engine:
         self.free = list(range(n0, self.S))  # a heap
         self.last = n0 - 1  # slot of the newest token that is final and has been processed
         self.top = n0  # slots beyond this one have never been used
-        self.stats = dict(ticks=0, col_loops=0, restarts=0, width=0, host_s=0.0)
+        self.stats = dict(ticks=0, col_loops=0, restarts=0, width=0, host_s=0.0, reads=0, read_rows=0, new_tokens=0)
+        self.at = [0]  # block calls before each output token (after the prompt)
         self.t_prompt = wf.sync(ad)
         self.stop = wf.is_stop(ad, self.toks, stop_fn)
 
@@ -96,6 +98,7 @@ class Engine:
 
     def emit(self, t):
         self.toks.append(int(t))
+        self.at.append(self.stats["ticks"])
         self.stop = wf.is_stop(self.ad, self.toks, self.stop_fn)
         return self.running()
 
@@ -109,6 +112,7 @@ class Engine:
     def new(self, parent, tokens):
         """A chain of new tokens after `parent`."""
         out = []
+        self.stats["new_tokens"] += len(tokens)
         for t in tokens:
             s = heapq.heappop(self.free)
             self.top = max(self.top, s + 1)
@@ -161,6 +165,8 @@ class Engine:
 
     def logits(self, slots):
         s = np.asarray(slots)
+        self.stats["reads"] += 1
+        self.stats["read_rows"] += len(s)
         at, pos = self.up(np.stack([s, self.pos[s]]))
         if self.hug:
             self.cache.pack(at, at * 0, None, self.up(self.sees[s, : self.top]), self.top)
@@ -179,7 +185,7 @@ class Engine:
     def result(self):
         t1 = wf.sync(self.ad)
         ad = self.ad
-        return dict(tokens=self.toks, time_s=t1 - self.t0, decode_s=t1 - self.t_prompt,
+        return dict(tokens=self.toks, at=self.at, time_s=t1 - self.t0, decode_s=t1 - self.t_prompt,
                     text=ad.decode([t for t in self.toks if t not in ad.stop_ids]), **self.stats)
 
 
@@ -209,7 +215,8 @@ class DoryEngine(Engine):
         self.pos[n0 - 1], self.before[n0 - 1] = n0 - 1, (1, 2, 2)
         self.free, self.places, self.done = list(range(n0, self.S)), list(range(3, places)), [2, 1, 0]
         self._last, self.top = n0 - 1, n0
-        self.stats = dict(ticks=0, col_loops=0, restarts=0, width=0, host_s=0.0)
+        self.stats = dict(ticks=0, col_loops=0, restarts=0, width=0, host_s=0.0, reads=0, read_rows=0, new_tokens=0)
+        self.at = [0]  # block calls before each output token (after the prompt)
         self.call = rx.Ctx(emb=None, extra={}, S=1, start=None)
         self.t_prompt = wf.sync(ad)
         self.stop = wf.is_stop(ad, self.toks, stop_fn)
@@ -265,6 +272,8 @@ class DoryEngine(Engine):
 
     def logits(self, slots):
         slots = list(map(int, slots))
+        self.stats["reads"] += 1
+        self.stats["read_rows"] += len(slots)
         end = [bool(self.depth[s] == self.T) for s in slots]
         self.rows(slots, [0 if x else self.T for x in end])
         at = self.cache.at
@@ -785,7 +794,7 @@ def checks_of_loopskim(first, T):
     return set(range(first, T + 1)) if T <= 4 else {first * 2 ** i for i in range(8) if first * 2 ** i < T} | {T}
 
 
-def exp_prior(args, lean=False):
+def exp_prior(args):
     """Every decoder on the same prompts as plain decoding, all in one process on one GPU. LoopFill also searches the earlier answers of
     this benchmark, so the prompts of a benchmark belong into one run and stay in order."""
     ad, st, items, row, stop = wf.setup(args, args.exp)
@@ -808,11 +817,9 @@ def exp_prior(args, lean=False):
         st.add("runs", row(ex, ref, policy="plain", same=1, **meta))
         for p in args.policies:
             g = decode(ad, ids, seed, T, args.max_new, stop, p, earlier=earlier)
-            r = row(ex, g, policy=p, same=int(g["tokens"] == ref["tokens"]), decode_s=g["decode_s"], host_s=g["host_s"],
-                    **{k: g[k] for k in ("ticks", "col_loops", "restarts", "width")}, **meta)
-            st.add("runs", dict(r, tokens="", text="") if lean and r["same"] else r)
+            st.add("runs", row(ex, g, policy=p, same=int(g["tokens"] == ref["tokens"]), decode_s=g["decode_s"], host_s=g["host_s"],
+                               **{k: g[k] for k in ("ticks", "col_loops", "restarts", "width")}, **meta))
         earlier.add(ref["tokens"] + [-1])
-    return st
 
 
 def full_set(args, bench):
@@ -845,10 +852,78 @@ def compact(st):
             f.unlink()
 
 
+class Meter:
+    """Energy (the counter of the GPU, in joules) and peak memory of one decoding run."""
+
+    def __init__(self):
+        self.h = None
+        try:
+            self.lib, h = ctypes.CDLL("libnvidia-ml.so.1"), ctypes.c_void_p()
+            uuid = "GPU-" + str(torch.cuda.get_device_properties(0).uuid).removeprefix("GPU-")
+            if self.lib.nvmlInit_v2() == 0 and self.lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(h)) == 0:
+                self.h = h
+        except (OSError, AttributeError) as x:
+            wf.log(f"no energy counter: {x}")
+
+    def joules(self):
+        v = ctypes.c_ulonglong()
+        ok = self.h is not None and self.lib.nvmlDeviceGetTotalEnergyConsumption(self.h, ctypes.byref(v)) == 0
+        return v.value / 1000 if ok else float("nan")
+
+    def run(self, f):
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        m, e = torch.cuda.memory_allocated(), self.joules()
+        g = f()
+        torch.cuda.synchronize()
+        g.update(energy_j=self.joules() - e, peak_gb=torch.cuda.max_memory_allocated() / 1e9, base_gb=m / 1e9)
+        return g
+
+
 def exp_full(args):
-    """The decoders on one block of a whole benchmark. Answers equal to those of plain decoding are not stored again."""
+    """All decoders on one block of a whole benchmark. Every question is answered by all of them in the same process, in an order drawn
+    per question, so that all comparisons are paired. One row per question and decoder:
+      correct, pred, same      answer (IFEval is scored later from the text), and whether the tokens equal those of plain decoding
+      time_s, decode_s         seconds with and without the prompt pass, and host_s of it for lookups in earlier text
+      ticks, col_loops         block calls one after the other after the prompt pass, and loops summed over all tokens in them
+      reads, read_rows         readouts, likewise; new_tokens: tokens that entered; restarts; width: most tokens in one call
+      calls_at                 block calls between consecutive output tokens
+      energy_j, peak_gb        energy of the GPU, peak memory (base_gb: before the run)
+      ended                    whether the answer ended before the token limit
+    Texts equal to those of plain decoding are not stored again."""
     wf.bm.test_set = _chosen(args)
-    st = exp_prior(args, lean=True)
+    ad, st, items, row, stop = wf.setup(args, args.exp)
+    T, earlier, warm, meter = args.loops[0] if args.loops else ad.T, Suffixes(), False, Meter()
+    for f in sorted(st.dir.glob("runs-part*.parquet"), key=lambda f: f.stat().st_mtime):  # an interrupted run goes on
+        d = pd.read_parquet(f)
+        for t in d[d.policy == "plain"].tokens:
+            earlier.add([int(x) for x in t.split()] + [-1])
+    for ex, ids, seed in items():
+        def one(p, n, stop):
+            return dict(wf.gen(ad, ids, seed, T, n, stop), host_s=0.0) if p == "plain" else decode(ad, ids, seed, T, n, stop, p, earlier=earlier)
+
+        for _ in range(0 if warm else 2):  # the first calls of a process are slow
+            for p in ["plain", *args.policies]:
+                one(p, 60, None)
+        warm, got, start = True, {}, {}
+        order = [["plain", *args.policies][i] for i in np.random.default_rng(seed).permutation(1 + len(args.policies))]
+        for p in order:
+            start[p] = time.time()
+            got[p] = meter.run(lambda: one(p, args.max_new, stop))
+        ref = got["plain"]
+        n = len(ref["tokens"])
+        ref.update(ticks=T * (n - 1), col_loops=T * (n - 1), reads=n - 1, read_rows=n - 1, new_tokens=n - 1, restarts=0, width=1, at=range(0, T * n, T))
+        for p, g in got.items():
+            same = int(g["tokens"] == ref["tokens"])
+            assert len(g["at"]) >= len(g["tokens"]), p
+            r = row(ex, g, policy=p, same=same, T=T, temp=0.0, n_prompt=len(ids), task=ex.get("task", args.bench), order=order.index(p), started=start[p],
+                    ended=int(wf.is_stop(ad, g["tokens"], stop)), calls_at=" ".join(map(str, np.diff(np.array(g["at"][: len(g["tokens"])])))),
+                    decode_s=g.get("decode_s", float("nan")), max_new=args.max_new, dtype=args.dtype, gpu=torch.cuda.get_device_name(0),
+                    node=os.uname().nodename, job=os.environ.get("SLURM_JOB_ID", ""),
+                    **{k: g.get(k, float("nan")) for k in ("host_s", "ticks", "col_loops", "reads", "read_rows", "new_tokens", "restarts", "width",
+                                                            "energy_j", "peak_gb", "base_gb")})
+            st.add("runs", dict(r, tokens="", text="") if same and p != "plain" else r)
+        earlier.add(ref["tokens"] + [-1])
     compact(st)
 
 
