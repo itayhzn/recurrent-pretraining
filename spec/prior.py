@@ -848,6 +848,12 @@ def exp_full(args):
     compact(st)
 
 
+def exp_fullacc(args):
+    """Accuracy of plain decoding on one block of a whole benchmark, many prompts at once."""
+    wf.bm.test_set = _chosen(args)
+    wf.exp_batch(args)
+
+
 def _chosen(args):
     exs, bench = full_set(args, args.bench), args.bench
 
@@ -860,4 +866,4 @@ def _chosen(args):
 if __name__ == "__main__":
     ap = wf.parser()
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
-    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full), parser=ap)
+    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc), parser=ap)
