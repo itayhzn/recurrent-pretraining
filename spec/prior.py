@@ -22,6 +22,7 @@ loops, and copies the keys and values of each loop once, however many tokens the
 from __future__ import annotations
 
 import heapq
+import os
 import time
 
 import numpy as np
@@ -784,7 +785,7 @@ def checks_of_loopskim(first, T):
     return set(range(first, T + 1)) if T <= 4 else {first * 2 ** i for i in range(8) if first * 2 ** i < T} | {T}
 
 
-def exp_prior(args):
+def exp_prior(args, lean=False):
     """Every decoder on the same prompts as plain decoding, all in one process on one GPU. LoopFill also searches the earlier answers of
     this benchmark, so the prompts of a benchmark belong into one run and stay in order."""
     ad, st, items, row, stop = wf.setup(args, args.exp)
@@ -807,12 +808,56 @@ def exp_prior(args):
         st.add("runs", row(ex, ref, policy="plain", same=1, **meta))
         for p in args.policies:
             g = decode(ad, ids, seed, T, args.max_new, stop, p, earlier=earlier)
-            st.add("runs", row(ex, g, policy=p, same=int(g["tokens"] == ref["tokens"]), decode_s=g["decode_s"], host_s=g["host_s"],
-                               **{k: g[k] for k in ("ticks", "col_loops", "restarts", "width")}, **meta))
+            r = row(ex, g, policy=p, same=int(g["tokens"] == ref["tokens"]), decode_s=g["decode_s"], host_s=g["host_s"],
+                    **{k: g[k] for k in ("ticks", "col_loops", "restarts", "width")}, **meta)
+            st.add("runs", dict(r, tokens="", text="") if lean and r["same"] else r)
         earlier.add(ref["tokens"] + [-1])
+    return st
+
+
+def full_set(args, bench):
+    """Every question of the published test set: first the prompts of `test_set` in their order (balanced over tasks and subjects), then
+    those that its own split leaves out, in hashed order. MMLU's development and validation questions stay out."""
+    first = wf.bm.test_set(args, bench, 10**6)
+    have = {e["id"] for e in first}
+    rest = [e for e in wf.fa.load2(args.data, bench) if e["id"] not in have and (bench != "mmlu" or e["id"].startswith("mmlu-test-"))]
+    out = first + wf.rx.ordered_sample(rest, len(rest))
+    size = dict(gsm8k=1319, svamp=1000, bbh=6511, mmlu=14042, ifeval=541)[bench]
+    if len(out) != size or len({e["id"] for e in out}) != size:
+        raise ValueError(f"{bench}: {len(out)} questions instead of {size}")
+    return out
+
+
+def compact(st):
+    """One result file instead of many small ones (the shared disk limits the number of files)."""
+    fs = sorted(st.dir.glob("runs-part*.parquet"))
+    if len(fs) > 1:
+        d = pd.concat([pd.read_parquet(f) for f in fs], ignore_index=True)
+        d.to_parquet(st.dir / "all.tmp", index=False)
+        if len(pd.read_parquet(st.dir / "all.tmp", columns=["policy"])) != len(d):
+            raise OSError("incomplete result file")
+        os.replace(st.dir / "all.tmp", fs[0])
+        for f in fs[1:]:
+            f.unlink()
+
+
+def exp_full(args):
+    """The decoders on one block of a whole benchmark. Answers equal to those of plain decoding are not stored again."""
+    wf.bm.test_set = _chosen(args)
+    st = exp_prior(args, lean=True)
+    compact(st)
+
+
+def _chosen(args):
+    exs, bench = full_set(args, args.bench), args.bench
+
+    def test_set(_, b, n):
+        assert b == bench
+        return exs[:n]
+    return test_set
 
 
 if __name__ == "__main__":
     ap = wf.parser()
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
-    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior), parser=ap)
+    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full), parser=ap)

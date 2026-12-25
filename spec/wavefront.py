@@ -556,7 +556,7 @@ def setup(args, exp):
                 yield ex, bm.prompt_ids(ad, ex, proto, not args.zero_shot), rx.example_seed(ex["id"])
                 if not mark:
                     continue
-                st.example_done(ex["id"], flush_every=1)
+                st.example_done(ex["id"], flush_every=args.flush)
                 log(f"{exp}[{bench}/{proto}] {j + 1}/{len(exs)}")
         if mark:
             st.finish({})
@@ -726,6 +726,7 @@ def parser():
     ap.add_argument("--wave-every", type=int, default=2, help="closed: loops between two readouts of the wavefront")
     ap.add_argument("--block", type=int, default=None, help="only prompts [block, block + 1) * block size, instead of a shard")
     ap.add_argument("--block-size", type=int, default=32)
+    ap.add_argument("--flush", type=int, default=1, help="prompts per result file")
     ap.add_argument("--cache-gb", type=float, default=24, help="batch: memory for the caches")
     ap.add_argument("--extend-from", default=None, help="extend: tag of the run whose unfinished answers are continued")
     ap.add_argument("--temps", type=float, nargs="*", default=[0.0], help="wf: sampling temperatures (0: greedy)")
