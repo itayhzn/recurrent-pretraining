@@ -488,6 +488,8 @@ def loopfill(e, a, b, earlier, N=16, Q=4, k=2):
         ctx = path(s)
         got = []
         for parent, t, q, _ in max((x.best(ctx, Q) for x in (mine, earlier)), key=lambda x: x[0])[1]:
+            if not e.free:  # only close to the token limit; the tree is cut to N tokens right after this
+                break
             got.append(child(s if parent < 0 else got[parent], t, min(1.0, q)))
 
     def remove(gone):
