@@ -89,6 +89,25 @@ def stop_rule(ad, ex_kind, proto):
 
 
 # ======================================================================================================================
+# BBH tasks whose answer is a sequence
+# ======================================================================================================================
+
+def bbh_sequence(task, gold, text):
+    """1 or 0 for word_sorting and dyck_languages, None for every other task. `fa.score2` compares whole strings, which rejects a sorted
+    list with commas and drops round brackets. Here only the words, or only the brackets, have to agree. `text`: the answer of the model."""
+    if task not in ("word_sorting", "dyck_languages"):
+        return None
+    m = re.findall(r"answer is[:\s]*([^\n]*)", text or "", flags=re.I)
+    s = m[-1] if m else ((text or "").strip().split("\n") or [""])[-1]
+    if task == "dyck_languages":
+        key = lambda x: re.findall(r"[][(){}<>]", x)  # noqa: E731
+    else:
+        s = s.split(":")[-1]
+        key = lambda x: re.findall(r"[^\s,;.]+", re.sub(r"[()\"'`*\u2018\u2019]", "", x.lower()))  # noqa: E731
+    return int(key(s) == key(gold))
+
+
+# ======================================================================================================================
 # IFEval: the 25 instruction types, re-implemented from their published definitions (strict scoring)
 # ======================================================================================================================
 
