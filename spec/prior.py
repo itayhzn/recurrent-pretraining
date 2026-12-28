@@ -25,6 +25,7 @@ import ctypes
 import heapq
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -935,6 +936,39 @@ def exp_fullacc(args):
     wf.exp_batch(args)
 
 
+def exp_cut(args):
+    """Accuracy of plain decoding under a larger token limit: answers that ended in earlier runs are copied, those that hit the limit go on
+    from their saved tokens, and questions without an earlier answer are decoded from the start. --sources: tags of the earlier runs,
+    without the task (`full` runs count with their plain answers). Greedy only."""
+    wf.bm.test_set = _chosen(args)
+    ad, st, items, row, _ = wf.setup(args, "closed")
+    batch = {ex["id"]: (ex, ids) for ex, ids, _ in items(mark=False)}
+    if not batch:
+        return
+    sx = "-" + "-".join(args.tag.split("-")[1:]) if "-" in args.tag else ""
+    old = {}
+    for f in sorted(f for t in args.sources for x in dict.fromkeys((t, t + sx)) for k in ("closed", "full")
+                    for f in Path(args.out).glob(f"{k}_{args.bench}_{args.protocol}_{x}/*/runs-part*.parquet")):
+        d = pd.read_parquet(f)
+        d = d[(d.policy == "plain") if "policy" in d else (d.kind == "fixed")]
+        old.update({(i, int(T)): list(map(int, t.split())) for i, T, t in zip(d.example_id, d["T"], d.tokens) if i in batch and t})
+    for T in args.loops:
+        toks = {i: old.get((i, T), []) for i in batch}
+        go = sorted((i for i, t in toks.items() if not t or (t[-1] not in ad.stop_ids and len(t) < args.max_new)), key=lambda i: len(toks[i]))
+        wf.log(f"T={T}: {len(go)} of {len(toks)} answers go on, {sum(not t for t in toks.values())} of them from the start")
+        for part in ([i for i in go if not toks[i]], [i for i in go if toks[i]]):  # the two kinds need caches of different sizes
+            if part:
+                more = args.max_new - min(len(toks[i]) for i in part)
+                out = wf.batch_gen(ad, [batch[i][1] + toks[i] for i in part], T, more, args.cache_gb)
+                toks.update({i: (toks[i] + g["tokens"])[: args.max_new] for i, g in zip(part, out)})
+        for i, t in toks.items():
+            st.add("runs", row(batch[i][0], dict(tokens=t, text="", time_s=0.0), kind="fixed", T=T, eps=0.0, mean_loops=float(T), wave=0, ticks=0,
+                               col_loops=0, restarts=0, n_prompt=len(batch[i][1]), before=len(old.get((i, T), []))))
+    for i in batch:
+        st.example_done(i, flush_every=10**6)
+    st.finish({})
+
+
 def _chosen(args):
     exs, bench = full_set(args, args.bench), args.bench
 
@@ -948,4 +982,5 @@ if __name__ == "__main__":
     ap = wf.parser()
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
     ap.add_argument("--tasks", nargs="*", default=[], help="full, fullacc: only these tasks of BBH or subjects of MMLU")
-    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc), parser=ap)
+    ap.add_argument("--sources", nargs="*", default=[], help="cut: tags of the earlier runs")
+    fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc, cut=exp_cut), parser=ap)
