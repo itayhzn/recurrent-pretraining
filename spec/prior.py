@@ -939,7 +939,8 @@ def exp_fullacc(args):
 def exp_cut(args):
     """Accuracy of plain decoding under a larger token limit: answers that ended in earlier runs are copied, those that hit the limit go on
     from their saved tokens, and questions without an earlier answer are decoded from the start. --sources: tags of the earlier runs,
-    without the task (`full` runs count with their plain answers). Greedy only."""
+    without the task (`full` runs count with their plain answers). Greedy only. The new tokens come from the first of --policies, whose output
+    is that of plain decoding."""
     wf.bm.test_set = _chosen(args)
     ad, st, items, row, _ = wf.setup(args, "closed")
     batch = {ex["id"]: (ex, ids) for ex, ids, _ in items(mark=False)}
@@ -956,11 +957,10 @@ def exp_cut(args):
         toks = {i: old.get((i, T), []) for i in batch}
         go = sorted((i for i, t in toks.items() if not t or (t[-1] not in ad.stop_ids and len(t) < args.max_new)), key=lambda i: len(toks[i]))
         wf.log(f"T={T}: {len(go)} of {len(toks)} answers go on, {sum(not t for t in toks.values())} of them from the start")
-        for part in ([i for i in go if not toks[i]], [i for i in go if toks[i]]):  # the two kinds need caches of different sizes
-            if part:
-                more = args.max_new - min(len(toks[i]) for i in part)
-                out = wf.batch_gen(ad, [batch[i][1] + toks[i] for i in part], T, more, args.cache_gb)
-                toks.update({i: (toks[i] + g["tokens"])[: args.max_new] for i, g in zip(part, out)})
+        for n, i in enumerate(go):
+            g = decode(ad, batch[i][1] + toks[i], 0, T, args.max_new - len(toks[i]), None, args.policies[0])
+            toks[i] = (toks[i] + g["tokens"])[: args.max_new]
+            wf.log(f"T={T}: {n + 1}/{len(go)}, {len(g['tokens'])} more tokens in {g['time_s']:.0f} s")
         for i, t in toks.items():
             st.add("runs", row(batch[i][0], dict(tokens=t, text="", time_s=0.0), kind="fixed", T=T, eps=0.0, mean_loops=float(T), wave=0, ticks=0,
                                col_loops=0, restarts=0, n_prompt=len(batch[i][1]), before=len(old.get((i, T), []))))
