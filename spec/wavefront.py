@@ -56,12 +56,16 @@ def pick(logits, temp, seed, positions):
     only on (seed, position), so that every decoder that gets the logits right draws the same token."""
     if temp <= 0:
         return logits.argmax(-1)
+    return (logits / temp + gumbel(logits, seed, positions)).argmax(-1)
+
+
+def gumbel(logits, seed, positions):
     g = torch.Generator(device=logits.device)
     noise = []
     for p in positions:
         g.manual_seed((int(seed) * 1_000_003 + int(p)) % (2 ** 62))
         noise.append(-torch.log(torch.empty_like(logits[0]).exponential_(generator=g)))
-    return (logits / temp + torch.stack(noise)).argmax(-1)
+    return torch.stack(noise)
 
 
 def is_stop(ad, tokens, stop_fn):
@@ -245,7 +249,7 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
     ids, toks = list(ids), []
     n0, dev = len(ids), ad.device
     max_len = n0 + max_new + T + 4
-    stats = dict(ticks=0, col_loops=0, restarts=0, width=0)
+    stats, at = dict(ticks=0, col_loops=0, restarts=0, width=0), [0]
     own = getattr(ad, "own_cache", False)  # one cache class for the prompt and the wavefront
     set_loops(ad, T)
     t0 = sync(ad)
@@ -300,12 +304,13 @@ def wave_gen(ad, ids, seed, T, max_new, stop_fn, policy="restart", every=1, max_
                     spawn = (last["pos"] + 1, last["guess"]) if last["guess"] is not None else None
                 if cols[0]["depth"] == T:
                     toks.append(cols.pop(0)["guess"])
+                    at.append(stats["ticks"])
                     stop = is_stop(ad, toks, stop_fn)
         finally:
             cache.done()
             F.scaled_dot_product_attention = _sdpa
     t1 = sync(ad)
-    return dict(tokens=toks, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
+    return dict(tokens=toks, at=at, time_s=t1 - t0, decode_s=t1 - t_prompt, text=ad.decode([t for t in toks if t not in ad.stop_ids]), **stats)
 
 
 def wave_draft(ad, ids, seed, T, max_new, stop_fn, temp=0.0):

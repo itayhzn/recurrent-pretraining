@@ -14,6 +14,12 @@ policy (all greedy or with the noise of `pick`, all with the output of plain dec
   wavecopy-E-P-N-S-G  our wavefront with copied tokens: checks after every E-th loop, drafts that are right with at least P percent, at
                      most N tokens per call, copies from S earlier places, G guesses per readout
                      (on Dory2.0 the draft row gives the guesses, and E has no meaning)
+                     further parts, for ablations and controls: e (early readouts after loop E only), f (a guess keeps its first
+                     confidence until the last loop), h (no lower limit of one half for the best guess), cX (copies are right with X
+                     percent, whatever the length of the match), aX (or with m / (m + X) after a match of m tokens)
+  loopfillx-...      LoopFill without the earlier answers
+  lookup-K           prompt lookup decoding: up to K tokens copied from the context (suffixes of 3 to 1 tokens), all loops on all of them
+  early-D-M          drafts M tokens one by one from the readout after loop D, then runs their other loops together
   das-U-J            DAS-Wave (2609.34538): J rounds of U loops on a growing window that reads the last loop's cache, then a full check
 
 One engine runs all of them. A token in flight is a slot of the cache. A call has a single batch row with all tokens, whatever their
@@ -35,7 +41,7 @@ import torch.nn.functional as F
 import wavefront as wf
 from wavefront import fh, ff, rx
 
-NAMES = ("pipe", "loopspec", "loopcache", "copyloop", "loopskim", "loopfill", "das", "wavecopy")
+NAMES = ("pipe", "loopspec", "loopcache", "copyloop", "loopskim", "loopfill", "das", "wavecopy", "lookup", "early")
 
 
 class PackCache(wf.WaveCache):
@@ -192,11 +198,13 @@ class Engine:
 
 class DoryEngine(Engine):
     """The same for Dory2.0. Its loops are only readable after the last one, so a new token also runs as a draft: the same model with a
-    budget of one loop, in caches of its own. The readout after loop 1 is that of the draft. Only for `wavecopy`."""
+    budget of one loop, in caches of its own. The readout after loop 1 is that of the draft. Only for `wavecopy`, and without the draft
+    for `lookup`."""
 
     dory = True
 
-    def __init__(self, ad, ids, seed, T, max_new, stop_fn, temp, extra):
+    def __init__(self, ad, ids, seed, T, max_new, stop_fn, temp, extra, draft=True):
+        self.draft = draft
         self.ad, self.seed, self.T, self.temp, self.max_new, self.stop_fn = ad, seed, T, temp, max_new, stop_fn
         self.ids, self.toks, dev = list(ids), [], ad.device
         n0, self.S, places = len(ids), len(ids) + max_new + extra + 1, extra
@@ -206,7 +214,8 @@ class DoryEngine(Engine):
         ctx = ad.encode(torch.tensor([self.ids], device=dev), c, 0)
         h = ff.teacher_states(ad, ctx, ctx.emb, T, (), c)[0]
         self.toks.append(int(wf.pick(ad.readout(h, ctx, c, True)[:, -1], temp, seed, [n0 - 1])))
-        ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, c), ctx, c, True, depth=T)  # the prompt in the draft's caches
+        if draft:
+            ad.readout(ad.run_block(ad.teacher, ctx.emb, ctx, T, c), ctx, c, True, depth=T)  # the prompt in the draft's caches
         self.H = torch.zeros(self.S, 1, ad.d, device=dev, dtype=h.dtype)
         self.E, self.D = torch.zeros_like(self.H), torch.zeros_like(self.H)  # D: states of the draft
         self.tok, self.pos, self.depth, self.parent, self.place = (np.zeros(self.S, np.int64) for _ in range(5))
@@ -258,7 +267,7 @@ class DoryEngine(Engine):
 
     def advance(self, slots, row=None):
         slots = list(map(int, slots))
-        fresh, n = [s for s in slots if self.depth[s] == 0], len(slots)
+        fresh, n = [s for s in slots if self.depth[s] == 0 and self.draft], len(slots)
         self.rows(slots + fresh, self.depth[slots].tolist() + [self.T] * len(fresh))
         at = self.cache.at
         self.call.emb = self.E[at]
@@ -295,7 +304,7 @@ def copy_tail(context, limit, shortest, longest=4):
 # One guess per position: restart on change, LoopCache, CopyLoop, LoopSkim
 # ======================================================================================================================
 
-def pipeline(e, checks, copies=0, shortest=1, rule="always"):
+def pipeline(e, checks, copies=0, shortest=1, rule="always", longest=4):
     """The tokens in flight form a chain, oldest first. After the loops in `checks`, each token's readout is compared with the token
     after it: a different one replaces it and everything behind it is dropped. The last token's readout starts the next one, together
     with up to `copies` tokens copied from the context, which are then checked like all others."""
@@ -305,7 +314,7 @@ def pipeline(e, checks, copies=0, shortest=1, rule="always"):
     while e.running():
         if head is not None:
             t = time.perf_counter()
-            tail = copy_tail(context[: len(e.ids) + len(e.toks) - 1] + "".join(chr(e.tok[s]) for s in chain) + chr(head), copies, shortest) if copies else []
+            tail = copy_tail(context[: len(e.ids) + len(e.toks) - 1] + "".join(chr(e.tok[s]) for s in chain) + chr(head), copies, shortest, longest) if copies else []
             e.stats["host_s"] += time.perf_counter() - t
             fresh = e.new(chain[-1] if chain else e.last, [head] + tail)
             e.enter(fresh)
@@ -348,6 +357,32 @@ def pipeline(e, checks, copies=0, shortest=1, rule="always"):
             if not e.emit(final[i]):
                 break
         del chain[: len(final)]
+
+
+def early(e, d, m):
+    """Self-speculation from an early loop: drafts m tokens one after the other with d loops each, then runs the other loops on all of them
+    and on the last draft, and keeps the drafts up to the first wrong one."""
+    T, head = e.T, e.toks[0]
+    while e.running():
+        chain = []
+        for i in range(m + 1):
+            s = e.new(chain[-1] if chain else e.last, [head])
+            e.enter(s)
+            chain += s
+            for _ in range(d):
+                e.advance(s)
+            if i < m:
+                head = e.read(s)[0]
+        for _ in range(T - d):
+            e.advance(chain)
+        true, n = e.read(chain), 0
+        for i, t in enumerate(true):
+            n = i + 1
+            if not e.emit(t) or (i < m and t != int(e.tok[chain[i + 1]])):
+                break
+        e.stats["restarts"] += n <= m
+        e.last, head = chain[n - 1], true[n - 1]
+        e.drop(chain[n:])
 
 
 # ======================================================================================================================
@@ -646,11 +681,13 @@ def copies_of(context, length, sources, shortest=1, longest=8):
     return out
 
 
-def wavecopy(e, checks, least, most, sources, guesses, length=8):
+def wavecopy(e, checks, least, most, sources, guesses, length=8, freeze=False, floor=0.5, trust=lambda m: m / (m + 2)):
     """The wavefront as a tree of drafts. A draft comes from an early readout of its parent, with the probability it has there, or is
     copied from what followed the same m tokens earlier in the text, with probability m / (m + 2). Every later readout of the parent
     replaces the estimate. A draft stays in flight as long as it is right with probability `least` (the product along its path); at most
-    `most` tokens run in one call. The output is that of the last loop, as always."""
+    `most` tokens run in one call. The output is that of the last loop, as always. A sample is the best token of the logits plus noise that is
+    known in advance, so with a temperature the readouts are those noisy logits.
+    freeze: the first estimate stays until the last loop. floor: least estimate of the best guess. trust: estimate of a copy."""
     T, root, clock = e.T, Draft(e.toks[0], None, 1.0), time.perf_counter
     context = "".join(map(chr, e.ids))  # the text before the root
 
@@ -678,10 +715,10 @@ def wavecopy(e, checks, least, most, sources, guesses, length=8):
         for tokens, m in copies_of(context + "".join(path[::-1]), length, sources):
             x, p = d, s
             for t in tokens:
-                p *= m / (m + 2)
+                p *= trust(m)
                 if p < least:
                     break
-                x, _ = child(x, t, m / (m + 2))
+                x, _ = child(x, t, trust(m))
                 m += 1
 
     t0 = clock()
@@ -720,7 +757,9 @@ def wavecopy(e, checks, least, most, sources, guesses, length=8):
         lg, slots = e.logits([d.slot for d in due]), [d.slot for d in due]
         held = max(1, max(len(d.kids) for d in due))
         kids = torch.tensor([list(d.kids) + [0] * (held - len(d.kids)) for d in due], device=lg.device)
-        top, prob = wf.pick(lg, e.temp, e.seed, e.pos[np.asarray(slots)].tolist()), torch.softmax(lg / (e.temp or 1.0), -1)
+        if e.temp:
+            lg = lg + e.temp * wf.gumbel(lg, e.seed, e.pos[np.asarray(slots)].tolist())
+        top, prob = lg.argmax(-1), torch.softmax(lg, -1)
         p, c = prob.topk(guesses)
         out = torch.cat([top[:, None].double(), p.double(), c.double(), prob.gather(1, kids).double()], 1).tolist()
         t0, fresh = clock(), []
@@ -733,12 +772,13 @@ def wavecopy(e, checks, least, most, sources, guesses, length=8):
                 if made:
                     fresh.append(x)
                 continue
-            for x, w in zip(d.kids.values(), r[1 + 2 * guesses:]):
-                x.w = w
+            if not freeze:
+                for x, w in zip(d.kids.values(), r[1 + 2 * guesses:]):
+                    x.w = w
             s = score(d)
             for i in range(guesses):
-                w = max(r[1], 0.5) if i == 0 else r[1 + i]  # the best guess is right at least half of the time
-                if s * w >= least:
+                w = max(r[1], floor) if i == 0 else r[1 + i]  # the best guess is right at least half of the time
+                if s * w >= least and not (freeze and int(r[1 + guesses + i]) in d.kids):
                     x, made = child(d, int(r[1 + guesses + i]), w)
                     if made:
                         fresh.append(x)
@@ -761,11 +801,25 @@ def wavecopy(e, checks, least, most, sources, guesses, length=8):
 
 def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
     name, *arg = policy.split("-")
+    if name == "wavecopy":
+        most, more = int(arg[2]), arg[5:]
+        P = int(arg[1]) / 100 or 1e-12  # 0: no threshold, only the impossible ones leave
+        flag = {x[0]: x[1:] for x in more}
+        kw = dict(freeze="f" in flag, floor=0.0 if "h" in flag else 0.5)
+        if "c" in flag:
+            kw["trust"] = lambda m: int(flag["c"]) / 100
+        if "a" in flag:
+            kw["trust"] = lambda m: m / (m + int(flag["a"]))
     if name in ("draft", "spec", "restart", "fixed"):  # decoders of wavefront.py
         return dict(wf.wave_gen(ad, ids, seed, T, max_new, stop_fn, policy, temp=temp), host_s=0.0)
-    extra = dict(loopspec=300, loopfill=80, das=80, wavecopy=160).get(name, 12 * (T + 2))
+    extra = dict(loopspec=300, loopfill=80, loopfillx=80, das=80, wavecopy=160).get(name, 12 * (T + 2))
+    if name.startswith("loopfill") and len(arg) > 2:
+        extra += 2 * int(arg[2])
+    if name == "wavecopy" and (P < 0.05 or most > 32):
+        extra = 600
     with torch.inference_mode():
-        e = (DoryEngine if isinstance(ad, wf.d2.Dory2Like) else Engine)(ad, ids, seed, T, max_new, stop_fn, temp, extra)
+        e = (DoryEngine if isinstance(ad, wf.d2.Dory2Like) else Engine)(ad, ids, seed, T, max_new, stop_fn, temp, extra,
+                                                                               **(dict(draft=False) if name == "lookup" and isinstance(ad, wf.d2.Dory2Like) else {}))
         F.scaled_dot_product_attention = wf._masked_sdpa
         try:
             if name == "pipe":
@@ -778,10 +832,15 @@ def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
                 pipeline(e, checks_of_loopskim(int(arg[0]), T), copies=int(arg[1]), shortest=2)
             elif name == "loopspec":
                 loopspec(e, int(arg[0]), int(arg[1]))
-            elif name == "loopfill":
-                loopfill(e, int(arg[0]), int(arg[1]), earlier or Suffixes(), *map(int, arg[2:]))
+            elif name in ("loopfill", "loopfillx"):
+                loopfill(e, int(arg[0]), int(arg[1]), (name == "loopfill" and earlier) or Suffixes(), *map(int, arg[2:]))
+            elif name == "lookup":
+                pipeline(e, {T}, copies=int(arg[0]), longest=3)
+            elif name == "early":
+                early(e, int(arg[0]), int(arg[1]))
             elif name == "wavecopy":
-                wavecopy(e, {1, T} if e.dory else {k for k in range(1, T + 1) if k % int(arg[0]) == 0} | {T}, int(arg[1]) / 100, *map(int, arg[2:]))
+                checks = {1, T} if e.dory else {int(arg[0]), T} if "e" in flag else {k for k in range(1, T + 1) if k % int(arg[0]) == 0} | {T}
+                wavecopy(e, checks, P, *map(int, arg[2:5]), **kw)
             elif name == "das":
                 das(e, int(arg[0]), int(arg[1]))
             else:
@@ -896,14 +955,16 @@ def exp_full(args):
     Texts equal to those of plain decoding are not stored again."""
     wf.bm.test_set = _chosen(args)
     ad, st, items, row, stop = wf.setup(args, args.exp)
-    T, earlier, warm, meter = args.loops[0] if args.loops else ad.T, Suffixes(), False, Meter()
+    T, earlier, warm, meter, temp = args.loops[0] if args.loops else ad.T, Suffixes(), False, Meter(), args.temps[0]
     for f in sorted(st.dir.glob("runs-part*.parquet"), key=lambda f: f.stat().st_mtime):  # an interrupted run goes on
         d = pd.read_parquet(f)
         for t in d[d.policy == "plain"].tokens:
             earlier.add([int(x) for x in t.split()] + [-1])
     for ex, ids, seed in items():
         def one(p, n, stop):
-            return dict(wf.gen(ad, ids, seed, T, n, stop), host_s=0.0) if p == "plain" else decode(ad, ids, seed, T, n, stop, p, earlier=earlier)
+            if p == "plain":
+                return dict(wf.gen(ad, ids, seed, T, n, stop, temp=temp), host_s=0.0)
+            return decode(ad, ids, seed, T, n, stop, p, temp=temp, earlier=earlier)
 
         for _ in range(0 if warm else 2):  # the first calls of a process are slow
             for p in ["plain", *args.policies]:
@@ -919,7 +980,7 @@ def exp_full(args):
         for p, g in got.items():
             same = int(g["tokens"] == ref["tokens"])
             assert len(g["at"]) >= len(g["tokens"]), p
-            r = row(ex, g, policy=p, same=same, T=T, temp=0.0, n_prompt=len(ids), task=ex.get("task", args.bench), order=order.index(p), started=start[p],
+            r = row(ex, g, policy=p, same=same, T=T, temp=temp, n_prompt=len(ids), task=ex.get("task", args.bench), order=order.index(p), started=start[p],
                     ended=int(wf.is_stop(ad, g["tokens"], stop)), calls_at=" ".join(map(str, np.diff(np.array(g["at"][: len(g["tokens"])])))),
                     decode_s=g.get("decode_s", float("nan")), max_new=args.max_new, dtype=args.dtype, gpu=torch.cuda.get_device_name(0),
                     node=os.uname().nodename, job=os.environ.get("SLURM_JOB_ID", ""),
