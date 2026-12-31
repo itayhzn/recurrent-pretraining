@@ -947,6 +947,25 @@ class Meter:
         return g
 
 
+def cpu_share(root="/sys/devices/system/cpu"):
+    """The lowest share of its maximum clock that a processor core of this node may use (1 without a limit, nan if unknown). Decoding waits
+    for the processor, so timings under a limit are not comparable with others."""
+    top = {f.parent: int(f.read_text()) for f in Path(root).glob("cpu[0-9]*/cpufreq/cpuinfo_max_freq")}
+    return min((int((d / "scaling_max_freq").read_text()) / m for d, m in top.items()), default=float("nan"))
+
+
+def wait_for_cpu(least, pause=60):
+    """Returns once the processors may use at least this share of their maximum clock (0: at once)."""
+    told = False
+    while least and not (x := cpu_share()) >= least:
+        if not told:
+            wf.log(f"processor limited to {x:.2f} of its maximum clock, waiting for {least}")
+        told = True
+        time.sleep(pause)
+    if told:
+        wf.log(f"processor at {cpu_share():.2f} of its maximum clock, going on")
+
+
 def exp_full(args):
     """All decoders on one block of a whole benchmark. Every question is answered by all of them in the same process, in an order drawn
     per question, so that all comparisons are paired. One row per question and decoder:
@@ -957,8 +976,10 @@ def exp_full(args):
       calls_at                 block calls between consecutive output tokens
       energy_j, peak_gb        energy of the GPU, peak memory (base_gb: before the run)
       ended                    whether the answer ended before the token limit
+      cpu_share                share of its maximum clock that the processor may use (lowest value before and after the question)
     Texts equal to those of plain decoding are not stored again."""
     wf.bm.test_set = _chosen(args)
+    wait_for_cpu(args.cpu_share)  # before the model takes memory on the GPU
     ad, st, items, row, stop = wf.setup(args, args.exp)
     if args.go_on:
         ad.stop_ids, stop = set(), None
@@ -978,9 +999,16 @@ def exp_full(args):
                 one(p, 60, None)
         warm, got, start = True, {}, {}
         order = [["plain", *args.policies][i] for i in np.random.default_rng(seed).permutation(1 + len(args.policies))]
-        for p in order:
-            start[p] = time.time()
-            got[p] = meter.run(lambda: one(p, args.max_new, stop))
+        while True:
+            wait_for_cpu(args.cpu_share)
+            share = cpu_share()
+            for p in order:
+                start[p] = time.time()
+                got[p] = meter.run(lambda: one(p, args.max_new, stop))
+            share = min(share, cpu_share())
+            if not args.cpu_share or share >= args.cpu_share:
+                break
+            wf.log(f"{ex['id']}: the processor was limited meanwhile, once more")
         ref = got["plain"]
         n = len(ref["tokens"])
         ref.update(ticks=T * (n - 1), col_loops=T * (n - 1), reads=n - 1, read_rows=n - 1, new_tokens=n - 1, restarts=0, width=1, at=range(0, T * n, T))
@@ -990,7 +1018,7 @@ def exp_full(args):
             r = row(ex, g, policy=p, same=same, T=T, temp=temp, n_prompt=len(ids), task=ex.get("task", args.bench), order=order.index(p), started=start[p],
                     ended=int(wf.is_stop(ad, g["tokens"], stop)), calls_at=" ".join(map(str, np.diff(np.array(g["at"][: len(g["tokens"])])))),
                     decode_s=g.get("decode_s", float("nan")), max_new=args.max_new, dtype=args.dtype, gpu=torch.cuda.get_device_name(0),
-                    node=os.uname().nodename, job=os.environ.get("SLURM_JOB_ID", ""),
+                    node=os.uname().nodename, job=os.environ.get("SLURM_JOB_ID", ""), cpu_share=share,
                     **{k: g.get(k, float("nan")) for k in ("host_s", "ticks", "col_loops", "reads", "read_rows", "new_tokens", "restarts", "width",
                                                             "energy_j", "peak_gb", "base_gb")})
             st.add("runs", dict(r, tokens="", text="") if same and p != "plain" else r)
@@ -1051,5 +1079,6 @@ if __name__ == "__main__":
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
     ap.add_argument("--tasks", nargs="*", default=[], help="full, fullacc: only these tasks of BBH or subjects of MMLU")
     ap.add_argument("--go-on", action="store_true", help="full: decode up to the token limit, past the end of the answer")
+    ap.add_argument("--cpu-share", type=float, default=0.0, help="full: wait while the processor may use less than this share of its maximum clock")
     ap.add_argument("--sources", nargs="*", default=[], help="cut: tags of the earlier runs")
     fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc, cut=exp_cut), parser=ap)
