@@ -11,6 +11,8 @@ policy (all greedy or with the noise of `pick`, all with the output of plain dec
                      loops A, 2A, 4A, ... and the last one
   loopfill-A-B[-N]   LoopFill (2611.19649): a tree of at most N = 16 drafts from suffix lookups (this text and earlier answers) and the
                      two best tokens after loops A and B
+                     further parts after N, for controls: r (looks up copies again after every early readout, also behind tokens that
+                     were already in the tree), cX (weight of a copy: X percent of its frequency, the paper starts at 70)
   wavecopy-E-P-N-S-G  our wavefront with copied tokens: checks after every E-th loop, drafts that are right with at least P percent, at
                      most N tokens per call, copies from S earlier places, G guesses per readout
                      (on Dory2.0 the draft row gives the guesses, and E has no meaning)
@@ -498,7 +500,9 @@ class Suffixes:
         return best
 
 
-def loopfill(e, a, b, earlier, N=16, Q=4, k=2):
+def loopfill(e, a, b, earlier, N=16, Q=4, k=2, again=False, c=1.0):
+    """again: a lookup behind every token that an early readout proposes, not only behind those that are new in the tree. c: factor on the
+    frequency of a copy."""
     T, mine = e.T, Suffixes()
     mine.add(e.ids + e.toks)
     root = e.new(e.last, [e.toks[0]])[0]
@@ -526,7 +530,7 @@ def loopfill(e, a, b, earlier, N=16, Q=4, k=2):
         for parent, t, q, _ in max((x.best(ctx, Q) for x in (mine, earlier)), key=lambda x: x[0])[1]:
             if not e.free:  # only close to the token limit; the tree is cut to N tokens right after this
                 break
-            got.append(child(s if parent < 0 else got[parent], t, min(1.0, q)))
+            got.append(child(s if parent < 0 else got[parent], t, min(1.0, c * q)))
 
     def remove(gone):
         gone = set(gone)
@@ -566,8 +570,8 @@ def loopfill(e, a, b, earlier, N=16, Q=4, k=2):
             continue
         lg, news = e.logits(due), []
         tops = wf.pick(lg, e.temp, e.seed, e.pos[np.asarray(due)].tolist())
-        p, c = torch.softmax(lg, -1).topk(k)
-        out = torch.cat([tops[:, None].double(), p.double(), c.double()], 1).tolist()
+        p, best = torch.softmax(lg, -1).topk(k)
+        out = torch.cat([tops[:, None].double(), p.double(), best.double()], 1).tolist()
         for s, r in zip(due, out):
             if e.depth[s] == T:
                 final[s] = int(r[0])
@@ -578,7 +582,7 @@ def loopfill(e, a, b, earlier, N=16, Q=4, k=2):
                 old = kids[s].get(t)
                 x = child(s, t, w)
                 weight[x] = w
-                if old is None:
+                if old is None or again:
                     news.append(x)
         moved = False
         while root in final:
@@ -814,7 +818,7 @@ def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
         return dict(wf.wave_gen(ad, ids, seed, T, max_new, stop_fn, policy, temp=temp), host_s=0.0)
     extra = dict(loopspec=300, loopfill=80, loopfillx=80, das=80, wavecopy=160).get(name, 12 * (T + 2))
     if name.startswith("loopfill") and len(arg) > 2:
-        extra += 2 * int(arg[2])
+        extra += 2 * int(arg[2]) + 400 * ("r" in arg[3:])
     if name == "wavecopy" and (P < 0.05 or most > 32):
         extra = 600
     with torch.inference_mode():
@@ -833,7 +837,8 @@ def decode(ad, ids, seed, T, max_new, stop_fn, policy, temp=0.0, earlier=None):
             elif name == "loopspec":
                 loopspec(e, int(arg[0]), int(arg[1]))
             elif name in ("loopfill", "loopfillx"):
-                loopfill(e, int(arg[0]), int(arg[1]), (name == "loopfill" and earlier) or Suffixes(), *map(int, arg[2:]))
+                loopfill(e, int(arg[0]), int(arg[1]), (name == "loopfill" and earlier) or Suffixes(), *map(int, arg[2:3]), again="r" in arg[3:],
+                         c=next((int(x[1:]) / 100 for x in arg[3:] if x[0] == "c"), 1.0))
             elif name == "lookup":
                 pipeline(e, {T}, copies=int(arg[0]), longest=3)
             elif name == "early":
@@ -955,6 +960,8 @@ def exp_full(args):
     Texts equal to those of plain decoding are not stored again."""
     wf.bm.test_set = _chosen(args)
     ad, st, items, row, stop = wf.setup(args, args.exp)
+    if args.go_on:
+        ad.stop_ids, stop = set(), None
     T, earlier, warm, meter, temp = args.loops[0] if args.loops else ad.T, Suffixes(), False, Meter(), args.temps[0]
     for f in sorted(st.dir.glob("runs-part*.parquet"), key=lambda f: f.stat().st_mtime):  # an interrupted run goes on
         d = pd.read_parquet(f)
@@ -1043,5 +1050,6 @@ if __name__ == "__main__":
     ap = wf.parser()
     ap.add_argument("--skip", type=int, default=0, help="leave out the first prompts, which belong to the results (to choose settings)")
     ap.add_argument("--tasks", nargs="*", default=[], help="full, fullacc: only these tasks of BBH or subjects of MMLU")
+    ap.add_argument("--go-on", action="store_true", help="full: decode up to the token limit, past the end of the answer")
     ap.add_argument("--sources", nargs="*", default=[], help="cut: tags of the earlier runs")
     fh.main(extra_exps=dict(prior=exp_prior, copy=exp_prior, full=exp_full, fullacc=exp_fullacc, cut=exp_cut), parser=ap)
